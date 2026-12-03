@@ -442,7 +442,12 @@ function visit(directory) {
       const relative = path.relative(directory, filename);
       if (/^provider-assets[/\\]copilot(?:[/\\]|$)/.test(relative)) return false;
       if (/^(?:provider-assets|dist[/\\](?:vendor[/\\]paperclip-runner[/\\])?remote-provider-packs)(?:[/\\]|$)/.test(relative)) return true;
-      return !relative.split(path.sep).some(part => excluded.has(part))
+      // 排除目录名仅适用于编译产物之外的路径：上游 google-workspace-rest-tools/docs 等
+      // 目录是运行时模块，其编译输出在 dist 下，不能当作文档剔除。
+      const segments = relative.split(path.sep);
+      const boundary = segments.indexOf("dist");
+      const excludable = boundary === -1 ? segments : segments.slice(0, boundary);
+      return !excludable.some(part => excluded.has(part))
         && (!published || !relative || published.some(entry => relative === entry || relative.startsWith(`${entry}/`) || entry.startsWith(`${relative}/`)))
         && !(manifest.name === "@paperclipai/paperclip-runner" && ["runner", "dist"].includes(relative.split(path.sep)[0]))
         && !(manifest.name === "@paperclipai/db" && /^(?:src|dist)[/\\]migrations[/\\]meta[/\\]\d+_snapshot\.json$/.test(relative))
