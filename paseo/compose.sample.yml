@@ -10,9 +10,9 @@ services:
     # UID:GID; mounts must be writable.
     user: "${PUID:-666}:${PGID:-666}"
 
-    # Reverse proxies must preserve Host and forward WebSockets.
+    # Use an HTTPS reverse proxy for remote access. Preserve Host and forward WebSockets.
     ports:
-      - "6767:6767"
+      - "${PASEO_BIND_IP:-127.0.0.1}:6767:6767"
 
     environment:
       # Daemon password (required).

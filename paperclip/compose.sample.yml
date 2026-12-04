@@ -16,7 +16,7 @@ services:
 
     # Host binding; container port is 3100.
     ports:
-      - "${PAPERCLIP_BIND_IP:-0.0.0.0}:${PAPERCLIP_PORT:-3100}:3100"
+      - "${PAPERCLIP_BIND_IP:-127.0.0.1}:${PAPERCLIP_PORT:-3100}:3100"
 
     environment:
       # authenticated | local_trusted

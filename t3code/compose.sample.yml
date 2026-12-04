@@ -10,9 +10,9 @@ services:
     # UID:GID; mounts must be writable.
     user: "${PUID:-666}:${PGID:-666}"
 
-    # Reverse proxies must forward WebSockets.
+    # Host binding. For remote access, use an HTTPS reverse proxy that forwards WebSockets.
     ports:
-      - "3773:3773"
+      - "${T3CODE_BIND_IP:-127.0.0.1}:3773:3773"
 
     environment:
       # All | Trace | Debug | Info | Warn | Error | Fatal | None

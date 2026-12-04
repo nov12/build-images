@@ -11,8 +11,9 @@ services:
     # UID:GID; mounts must be writable.
     user: "${PUID:-666}:${PGID:-666}"
 
+    # Host binding. For remote access, use an HTTPS reverse proxy.
     ports:
-      - "25808:25808"
+      - "${AIONUI_BIND_IP:-127.0.0.1}:25808:25808"
 
     environment:
       # error | warn | info | debug | trace

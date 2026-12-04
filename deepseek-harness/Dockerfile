@@ -25,13 +25,32 @@ COPY deepseek-harness/web-compat.mjs /usr/local/lib/dsh-web-compat.mjs
 # Refresh the installation cache when the resolved release or toolchains change.
 ARG DEPENDENCY_CACHE_REVISION
 
+COPY <<'JSON' /out/dsh/package.json
+{
+  "private": true,
+  "allowScripts": {
+    "@deepseek-ai/dsh-subprocess-local": true,
+    "koffi": true,
+    "node-pty": true,
+    "protobufjs": false
+  }
+}
+JSON
+
+COPY <<'JSON' /out/pnpm/package.json
+{
+  "private": true,
+  "allowScripts": { "pnpm": true }
+}
+JSON
+
 # Install and trim DSH and the plugin package manager before copying them.
 RUN test -n "$DSH_VERSION" \
     && npm install --prefix /out/dsh --save-exact \
-        --omit=dev --include=optional --no-audit --no-fund \
+        --omit=dev --include=optional --no-audit --no-fund --no-update-notifier --cache /tmp/build-npm-cache \
         "@deepseek-ai/dsh@$DSH_VERSION" \
     && npm install --prefix /out/pnpm --save-exact \
-        --omit=dev --no-audit --no-fund "pnpm@$PNPM_VERSION" \
+        --omit=dev --no-audit --no-fund --no-update-notifier --cache /tmp/build-npm-cache "pnpm@$PNPM_VERSION" \
     && node /usr/local/lib/dsh-web-compat.mjs /out/dsh \
     && bash -c 'source /tmp/dsh-entrypoint.sh; dsh_prepare_directory_picker /out/dsh; dsh_trim_install /out/dsh; dsh_trim_install /out/pnpm' \
     && hardlink --ignore-time --reflink=never --exclude '\.(node|dll|dylib)$|\.so($|\.)' /out \
@@ -40,7 +59,7 @@ RUN test -n "$DSH_VERSION" \
     && mkdir -p /build-record \
     && mv /out/dsh/package-lock.json /build-record/deepseek-harness-package-lock.json \
     && mv /out/pnpm/package-lock.json /build-record/pnpm-package-lock.json \
-    && npm cache clean --force
+    && rm -rf /tmp/build-npm-cache
 
 FROM node:${NODE_VERSION}-trixie-slim AS runtime-system
 

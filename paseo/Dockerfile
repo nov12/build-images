@@ -20,19 +20,30 @@ RUN apt-get update \
         python3 \
     && rm -rf /var/lib/apt/lists/*
 
+COPY <<'JSON' /opt/paseo/package.json
+{
+  "private": true,
+  "allowScripts": {
+    "esbuild": true,
+    "msgpackr-extract": true,
+    "node-pty": true
+  }
+}
+JSON
+
 RUN set -eux; \
     test -n "$PASEO_VERSION"; \
     npm install --prefix /opt/paseo \
         --save-exact \
         --omit=dev --include=optional \
-        --no-audit --no-fund \
+        --no-audit --no-fund --no-update-notifier --cache /tmp/build-npm-cache \
         "@getpaseo/cli@$PASEO_VERSION"; \
     test -s /opt/paseo/node_modules/@getpaseo/server/dist/server/web-ui/index.html; \
     test -s /opt/paseo/package-lock.json; \
     rm -rf /opt/paseo/node_modules/node-pty/src \
         /opt/paseo/node_modules/node-pty/third_party \
         /opt/paseo/node_modules/node-pty/build/Release/obj.target; \
-    npm cache clean --force
+    rm -rf /tmp/build-npm-cache
 
 # 运行环境
 FROM node:${NODE_VERSION}-trixie-slim AS runtime-system

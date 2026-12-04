@@ -108,6 +108,7 @@ agent_cli_update_one() {
   else
     if [[ "$mode" == skip ]] && agent_cli_reuse_existing "$name" '' "$request"; then return 0; fi
     latest="$(PATH="$AGENT_CLI_MANAGER_PATH" timeout 20s "$AGENT_CLI_MANAGER_NODE" "$AGENT_CLI_MANAGER_NPM" view "$package@$request" version --json \
+    --no-update-notifier \
     --cache "$AGENT_CLI_MANAGER_CACHE" \
     --fetch-retries=0 \
     --fetch-timeout=12000 2>/dev/null | "$AGENT_CLI_MANAGER_NODE" -e '
@@ -151,6 +152,15 @@ for (const version of versions) {
     if ! NODE_STAGE="$stage" NODE_PKG="$package" "$AGENT_CLI_MANAGER_NODE" <<'NODE'
 const fs = require('node:fs');
 const path = require('node:path');
+const packageName = process.env.NODE_PKG;
+const dependencyScripts = {
+  // protobufjs only checks the parent manifest's version range.
+  '@earendil-works/pi-coding-agent': { protobufjs: false },
+  cline: { protobufjs: false },
+  // These dependencies install native bindings used by their CLIs.
+  '@google/gemini-cli': { '@github/keytar': true, 'node-pty': true },
+  '@qwen-code/qwen-code': { '@qwen-code/audio-capture': true },
+};
 
 fs.writeFileSync(
   path.join(process.env.NODE_STAGE, 'package.json'),
@@ -159,8 +169,9 @@ fs.writeFileSync(
     version: '1.0.0',
     private: true,
     allowScripts: {
-      [process.env.NODE_PKG]: true
-    }
+      [packageName]: true,
+      ...dependencyScripts[packageName],
+    },
   })
 );
 NODE
@@ -178,7 +189,7 @@ NODE
       --no-save \
       --no-package-lock \
       --include=optional \
-      --no-audit --no-fund \
+      --no-audit --no-fund --no-update-notifier \
       --foreground-scripts \
       --fetch-retries=0 \
       --fetch-timeout=20000 \

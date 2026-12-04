@@ -61,10 +61,27 @@ extra_tools_parse_list() {
   if [[ "${#output[@]}" == 1 && "${output[0]}" == none ]]; then output=(); fi
 }
 
-extra_tools_fetch() {
-  curl -fsSL --proto '=https' --proto-redir '=https' --retry 2 \
-    --connect-timeout 15 --max-time 45 "$1"
+extra_tools_curl() {
+  local url="$1" destination="$2" retries="$3" connect_timeout="$4" max_time="$5"
+  local errors status
+  if errors="$(curl -fsSL --proto '=https' --proto-redir '=https' \
+    --retry "$retries" --retry-all-errors --connect-timeout "$connect_timeout" --max-time "$max_time" \
+    --output "$destination" -- "$url" 2>&1)"; then
+    return 0
+  else
+    status=$?
+  fi
+  extra_tools_log "download failed ($url): ${errors##*$'\n'}"
+  return "$status"
 }
+
+# Write to a file so curl can discard any partial response before retrying.
+extra_tools_fetch() (
+  local response
+  response="$(mktemp -- "$EXTRA_TOOLS_INTERNAL_TEMP/fetch.XXXXXXXX")" || return
+  trap 'rm -f -- "$response"' EXIT
+  extra_tools_curl "$1" "$response" 2 15 45 && cat -- "$response"
+)
 
 extra_tools_github_release() {
   local repository="$1" request="$2" prefix="$3" metadata version
@@ -135,9 +152,8 @@ extra_tools_download() {
     sha512) [[ "$hash" =~ ^[a-fA-F0-9]{128}$ ]] || return 1 ;;
     *) return 1 ;;
   esac
-  curl -fsSL --proto '=https' --proto-redir '=https' --retry 3 \
-    --connect-timeout 20 --max-time 600 -o "$destination" "$url" || return
-  printf '%s  %s\n' "$hash" "$destination" | "${algorithm}sum" -c -
+  extra_tools_curl "$url" "$destination" 3 20 600 || return
+  printf '%s  %s\n' "$hash" "$destination" | "${algorithm}sum" --quiet -c -
 }
 
 extra_tools_install_archive() (

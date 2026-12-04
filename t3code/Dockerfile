@@ -63,7 +63,8 @@ RUN test -n "$T3_VERSION" \
     && git fetch --depth=1 --filter=blob:none origin "${T3_COMMIT:-refs/tags/v${T3_VERSION}}" \
     && git checkout --detach FETCH_HEAD \
     && { test -z "$T3_COMMIT" || test "$(git rev-parse HEAD)" = "$T3_COMMIT"; } \
-    && npm install --global --engine-strict "$(node -p 'require("./package.json").packageManager')" typescript@6.0.3
+    && npm install --global --engine-strict --no-update-notifier --allow-scripts=pnpm \
+        "$(node -p 'require("./package.json").packageManager')" typescript@6.0.3
 
 # 仅在旧版发现逻辑仍存在时补齐 agy CLI 的自动发现。
 RUN node --input-type=module <<'NODE'
@@ -94,8 +95,9 @@ RUN --mount=type=cache,target=/root/.cache/pnpm \
         --filter t3... --filter @t3tools/web... --filter @t3tools/scripts... \
         --store-dir /root/.cache/pnpm/store
 
-COPY t3code/remove-telemetry.cjs /usr/local/lib/t3-build/remove-telemetry.cjs
+COPY t3code/remove-telemetry.cjs t3code/startup-pairing.cjs /usr/local/lib/t3-build/
 RUN node /usr/local/lib/t3-build/remove-telemetry.cjs \
+    && node /usr/local/lib/t3-build/startup-pairing.cjs \
     && node scripts/update-release-package-versions.ts "$T3_VERSION" \
     && if [ -f .env.example ]; then awk '!/^[[:space:]]*[^#]*OTLP_TRACES_/' .env.example > .env; fi \
     && pnpm --config.verify-deps-before-run=false --filter t3 run build:bundle \

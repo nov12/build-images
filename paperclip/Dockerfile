@@ -19,9 +19,9 @@ RUN apt-get update \
         python3 \
     && rm -rf /var/lib/apt/lists/* \
     && rm -f /usr/local/bin/yarn /usr/local/bin/yarnpkg \
-    && npm install --global --engine-strict "corepack@$COREPACK_VERSION" \
+    && npm install --global --engine-strict --no-update-notifier --cache /tmp/build-npm-cache "corepack@$COREPACK_VERSION" \
     && corepack enable \
-    && npm cache clean --force
+    && rm -rf /tmp/build-npm-cache
 
 # 直接复用官方 Rust 工具链；所需编译器版本仍由上游 rust-toolchain.toml 决定。
 COPY --from=rust-toolchain /usr/local/cargo/ /usr/local/cargo/
