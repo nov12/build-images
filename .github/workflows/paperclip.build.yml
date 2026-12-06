@@ -5,6 +5,8 @@ on:
   pull_request:
     paths:
       - "paperclip/**"
+      - "!paperclip/compose*.yml"
+      - "!paperclip/.env.example"
       - "common/**"
       - ".github/scripts/resolve-toolchains.sh"
       - ".github/scripts/resolve-release.py"
@@ -14,6 +16,8 @@ on:
     branches: [main]
     paths:
       - "paperclip/**"
+      - "!paperclip/compose*.yml"
+      - "!paperclip/.env.example"
       - "common/**"
       - ".github/scripts/resolve-toolchains.sh"
       - ".github/scripts/resolve-release.py"
@@ -85,14 +89,7 @@ jobs:
           echo "commit=$commit" >> "$GITHUB_OUTPUT"
           printf 'Paperclip %s source commit: %s\n' "$upstream_version" "$commit" >> "$GITHUB_STEP_SUMMARY"
 
-          build_key="$(
-            {
-              printf '%s\n' "$upstream_version" "$commit" "$NODE_VERSION" "$COREPACK_VERSION"
-              find common -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum
-              sha256sum .github/scripts/resolve-toolchains.sh .github/scripts/resolve-release.py paperclip/Dockerfile paperclip/entrypoint.sh paperclip/prepare-runtime.mjs \
-                .github/workflows/paperclip.build.yml .github/workflows/docker-release.yml
-            } | sha256sum | cut -d ' ' -f1
-          )"
+          build_key="$(bash .github/scripts/build-key.sh paperclip "$upstream_version" "$commit" "$NODE_VERSION" "$COREPACK_VERSION")"
           {
             echo 'args<<PAPERCLIP_BUILD_ARGS'
             echo "PAPERCLIP_VERSION=$upstream_version"

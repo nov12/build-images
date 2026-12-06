@@ -5,6 +5,8 @@ on:
   pull_request:
     paths:
       - "orca/**"
+      - "!orca/compose*.yml"
+      - "!orca/.env.example"
       - "common/**"
       - ".github/scripts/resolve-toolchains.sh"
       - ".github/scripts/resolve-release.py"
@@ -14,6 +16,8 @@ on:
     branches: [main]
     paths:
       - "orca/**"
+      - "!orca/compose*.yml"
+      - "!orca/.env.example"
       - "common/**"
       - ".github/scripts/resolve-toolchains.sh"
       - ".github/scripts/resolve-release.py"
@@ -75,14 +79,7 @@ jobs:
           gh api "repos/stablyai/orca/releases/tags/$tag" \
             --jq '.assets[] | select(.name | test("^orca-server-(linux-(x64|arm64)\\.tar\\.gz|sha256sums\\.txt)$")) | .name' \
             | diff -u - <(printf '%s\n' orca-server-linux-arm64.tar.gz orca-server-linux-x64.tar.gz orca-server-sha256sums.txt)
-          build_key="$(
-            {
-              printf '%s\n' "$version" "$commit" "$NODE_VERSION"
-              find common -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum
-              sha256sum .github/scripts/resolve-toolchains.sh .github/scripts/resolve-release.py orca/Dockerfile orca/entrypoint.sh \
-                .github/workflows/orca.build.yml .github/workflows/docker-release.yml
-            } | sha256sum | cut -d ' ' -f1
-          )"
+          build_key="$(bash .github/scripts/build-key.sh orca "$version" "$commit" "$NODE_VERSION")"
           {
             echo "args=ORCA_VERSION=$version"
             echo "version=orca-$version"

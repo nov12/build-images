@@ -89,8 +89,70 @@ permissions:
   contents: read
 
 jobs:
+  # 定时任务：构建输入未变、发布不满 MAX_AGE_DAYS 天且系统包无更新时跳过重建；
+  # 任一检查失败都按需要重建处理。手动、push 和 PR 始终构建。
+  decide:
+    permissions:
+      contents: read
+      packages: read
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
+    outputs:
+      build: ${{ steps.decide.outputs.build }}
+    steps:
+      - name: Login to GHCR
+        if: github.event_name == 'schedule' && inputs.publish && inputs.build-key != ''
+        uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - name: Decide whether to rebuild
+        id: decide
+        env:
+          SKIP_ALLOWED: ${{ github.event_name == 'schedule' && inputs.publish && inputs.build-key != '' }}
+          PROJECT: ${{ inputs.project }}
+          ROLES: ${{ inputs.roles }}
+          BUILD_KEY: ${{ inputs.build-key }}
+          MAX_AGE_DAYS: 7
+        run: |
+          set -uo pipefail
+          note() { printf '%s\n' "$*" | tee -a "$GITHUB_STEP_SUMMARY"; }
+          # 返回 0 表示需要重建；每个命令显式处理失败，不依赖 set -e。
+          needs_build() {
+            local role image raw created published age upgrades
+            local -a roles=()
+            [[ "$SKIP_ALLOWED" == true ]] || { note "Build: not a scheduled release"; return 0; }
+            mapfile -t roles < <(jq -r '.[]' <<<"$ROLES") || return 0
+            (( ${#roles[@]} > 0 )) || return 0
+            for role in "${roles[@]}"; do
+              image="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/$PROJECT${role:+-$role}:latest"
+              raw="$(docker buildx imagetools inspect "$image" --raw)" || { note "Build: $image not found"; return 0; }
+              jq -e --arg key "$BUILD_KEY" '.annotations["io.build-images.build-key"] == $key' <<<"$raw" >/dev/null \
+                || { note "Build: inputs of $image changed"; return 0; }
+              created="$(jq -er '.annotations["org.opencontainers.image.created"]' <<<"$raw")" \
+                || { note "Build: $image has no publish time"; return 0; }
+              published="$(date -u -d "$created" +%s)" || return 0
+              age=$(( ($(date -u +%s) - published) / 86400 ))
+              (( age < MAX_AGE_DAYS )) || { note "Build: $image is $age days old"; return 0; }
+              # 运行层会 apt-get upgrade，有可用更新即重建以获取安全补丁。
+              upgrades="$(docker run --rm --pull always --platform linux/amd64 --user 0 \
+                --entrypoint /usr/bin/env "$image" -u LD_PRELOAD sh -ec \
+                'apt-get update -qq >/dev/null; apt-get -s upgrade | grep -c "^Inst " || true')" \
+                || { note "Build: package check of $image failed"; return 0; }
+              [[ "$upgrades" =~ ^[0-9]+$ ]] || return 0
+              (( upgrades == 0 )) || { note "Build: $upgrades system package updates in $image"; return 0; }
+            done
+            note "Skip: $PROJECT is up to date (same inputs, no package updates, under $MAX_AGE_DAYS days old)"
+            return 1
+          }
+          if needs_build; then build=true; else build=false; fi
+          echo "build=$build" >> "$GITHUB_OUTPUT"
+
   # 每种架构独立构建和检查，通过后仅推送不可变摘要
   build:
+    needs: decide
+    if: needs.decide.outputs.build == 'true'
     permissions:
       contents: read
       packages: write
@@ -382,6 +444,8 @@ jobs:
           if [[ "$RECORD_BUILD" == true ]]; then
             annotations+=(--annotation "index:io.build-images.build-run=$GITHUB_RUN_ID")
           fi
+          # 定时任务据此判断发布年龄，限制未纳入 build-key 的漂移（如 uv:latest）。
+          annotations+=(--annotation "index:org.opencontainers.image.created=$(date -u +%Y-%m-%dT%H:%M:%SZ)")
           docker buildx imagetools create "${annotations[@]}" --tag "$image:$VERSION" "${refs[@]}"
           docker buildx imagetools inspect "$image:$VERSION" --raw > manifest.json
           jq -e '[.manifests[] | .platform | "\(.os)/\(.architecture)"] | sort == ["linux/amd64", "linux/arm64"]' manifest.json

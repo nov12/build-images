@@ -5,6 +5,8 @@ on:
   pull_request:
     paths:
       - "dev-go/**"
+      - "!dev-go/compose*.yml"
+      - "!dev-go/.env.example"
       - "common/**"
       - ".github/scripts/resolve-toolchains.sh"
       - ".github/workflows/dev-go.build.yml"
@@ -13,6 +15,8 @@ on:
     branches: [main]
     paths:
       - "dev-go/**"
+      - "!dev-go/compose*.yml"
+      - "!dev-go/.env.example"
       - "common/**"
       - ".github/scripts/resolve-toolchains.sh"
       - ".github/workflows/dev-go.build.yml"
@@ -78,14 +82,7 @@ jobs:
           for version in "$GO_VERSION" "$NODE_VERSION" "$PYTHON_VERSION" "${task_version#v}"; do
             [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
           done
-          build_key="$(
-            {
-              printf '%s\n' "$PYTHON_VERSION" "$GO_VERSION" "$NODE_VERSION" "$task_version"
-              find common -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum
-              sha256sum .github/scripts/resolve-toolchains.sh dev-go/Dockerfile dev-go/entrypoint.sh \
-                .github/workflows/dev-go.build.yml .github/workflows/docker-release.yml
-            } | sha256sum | cut -d ' ' -f1
-          )"
+          build_key="$(bash .github/scripts/build-key.sh dev-go "$PYTHON_VERSION" "$GO_VERSION" "$NODE_VERSION" "$task_version")"
           {
             echo 'args<<BUILD_ARGS'
             echo "PYTHON_VERSION=$PYTHON_VERSION"

@@ -5,6 +5,8 @@ on:
   pull_request:
     paths:
       - "t3code/**"
+      - "!t3code/compose*.yml"
+      - "!t3code/.env.example"
       - "common/**"
       - ".github/scripts/resolve-toolchains.sh"
       - ".github/scripts/resolve-release.py"
@@ -14,6 +16,8 @@ on:
     branches: [main]
     paths:
       - "t3code/**"
+      - "!t3code/compose*.yml"
+      - "!t3code/.env.example"
       - "common/**"
       - ".github/scripts/resolve-toolchains.sh"
       - ".github/scripts/resolve-release.py"
@@ -117,15 +121,7 @@ jobs:
           printf 'Source release %s commit: %s\n' "$tag" "$commit" >> "$GITHUB_STEP_SUMMARY"
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
           version="t3-${tag#v}"
-          build_key="$(
-            {
-              printf '%s\n' "$version" "$commit" "$NODE_VERSION"
-              find common -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum
-              sha256sum .github/scripts/resolve-toolchains.sh .github/scripts/resolve-release.py t3code/Dockerfile \
-                t3code/remove-telemetry.cjs t3code/startup-pairing.cjs \
-                .github/workflows/t3code.build.yml .github/workflows/docker-release.yml
-            } | sha256sum | cut -d ' ' -f1
-          )"
+          build_key="$(bash .github/scripts/build-key.sh t3code "$version" "$commit" "$NODE_VERSION")"
           {
             echo "args=T3_VERSION=${tag#v}"
             echo "version=$version"
