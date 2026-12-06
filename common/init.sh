@@ -2,6 +2,8 @@
 
 source "${BASH_SOURCE[0]%/*}/user.sh"
 
+source "${BASH_SOURCE[0]%/*}/proxy.sh"
+
 source "${BASH_SOURCE[0]%/*}/agent-cli.sh"
 
 source "${BASH_SOURCE[0]%/*}/extra-tools.sh"
@@ -31,6 +33,7 @@ common_update_loop() {
 
 common_initialize() {
   [[ "${COMMON_INITIALIZED_PID:-}" == "$BASHPID" ]] && return 0
+  common_proxy_environment
   common_prepare_user "" || return
   common_python_environment || return
   mkdir -p -- "$PYTHON_PACKAGES_ROOT" "$UV_ENVIRONMENTS_ROOT" || return
@@ -48,6 +51,7 @@ common_initialize() {
 }
 
 common_run_updates() {
+  common_proxy_environment
   common_prepare_user "" || return
   common_python_environment || return
   mkdir -p -- "$PYTHON_PACKAGES_ROOT" "$UV_ENVIRONMENTS_ROOT" || return

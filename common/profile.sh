@@ -3,6 +3,9 @@
 [ -n "${BASH_VERSION:-}" ] || return 0
 # shellcheck source=python.sh
 source /usr/local/lib/container-common/python.sh
+# shellcheck source=proxy.sh
+source /usr/local/lib/container-common/proxy.sh
+common_proxy_environment
 AGENT_CLI_ROOT="$(agent_cli_root)"
 EXTRA_TOOLS_ROOT="$(extra_tools_root)"
 export AGENT_CLI_ROOT EXTRA_TOOLS_ROOT

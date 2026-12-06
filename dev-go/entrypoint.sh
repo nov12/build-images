@@ -24,12 +24,14 @@ SSHD_CONFIG_DIR="/etc/ssh/sshd_config.d"
 SSHD_CONFIG="${SSHD_CONFIG_DIR}/00-container.conf"
 
 source /usr/local/lib/container-common/init.sh
+# SSH 会话不继承容器环境，先补齐代理变量再写入 SetEnv。
+common_proxy_environment
 if [[ "$1" == sshd ]]; then shift; set -- /usr/sbin/sshd "$@"; fi
 
 write_ssh_environment() {
   local variable value
   printf 'SetEnv' >> "$SSHD_CONFIG"
-  for variable in LANG PATH AGENT_CLI_ROOT EXTRA_TOOLS_ROOT PYTHON_PACKAGES_ROOT UV_ENVIRONMENTS_ROOT UV_PYTHON_INSTALL_DIR UV_TOOL_DIR PIP_TARGET GOPATH GOTOOLCHAIN PYTHONPATH PYTHONDONTWRITEBYTECODE PIP_DISABLE_PIP_VERSION_CHECK PIP_NO_CACHE_DIR LD_PRELOAD NSS_WRAPPER_PASSWD NSS_WRAPPER_GROUP; do
+  for variable in LANG PATH AGENT_CLI_ROOT EXTRA_TOOLS_ROOT PYTHON_PACKAGES_ROOT UV_ENVIRONMENTS_ROOT UV_PYTHON_INSTALL_DIR UV_TOOL_DIR PIP_TARGET GOPATH GOTOOLCHAIN PYTHONPATH PYTHONDONTWRITEBYTECODE PIP_DISABLE_PIP_VERSION_CHECK PIP_NO_CACHE_DIR HTTP_PROXY HTTPS_PROXY ALL_PROXY NO_PROXY http_proxy https_proxy all_proxy no_proxy NODE_USE_ENV_PROXY LD_PRELOAD NSS_WRAPPER_PASSWD NSS_WRAPPER_GROUP; do
     [[ -v "$variable" ]] || continue
     value="${!variable}"
     value="${value//\\/\\\\}"
