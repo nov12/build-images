@@ -1,25 +1,57 @@
 # build-images
 
-## 一、文档
+AI Coding Agent 和开发环境的容器镜像。CI 每天跟进上游稳定版，amd64 / arm64 双架构验证通过后发布到 `ghcr.io/nov12/<镜像>`。
 
-1. [公共初始化脚本](docs/common.md)：运行用户、Agent CLI 和可选开发工具的配置说明。
+## 一、镜像一览
 
-## 二、镜像相对上游的主要调整
+| 镜像 | 上游 | 用途 | 默认端口 | 首次访问 |
+| --- | --- | --- | --- | --- |
+| [`t3code`](t3code/compose.sample.yml) | [pingdotgg/t3code](https://github.com/pingdotgg/t3code) | Web 版 Agent 工作台 | `127.0.0.1:3773` | `docker compose exec t3code t3 pair` |
+| [`paseo`](paseo/compose.sample.yml) | [getpaseo/paseo](https://github.com/getpaseo/paseo) | Agent 守护进程 + Web UI | `127.0.0.1:6767` | 使用 `PASEO_PASSWORD` 登录 |
+| [`aionui`](aionui/compose.sample.yml) | [iOfficeAI/AionUi](https://github.com/iOfficeAI/AionUi) | 多 Agent Web UI | `127.0.0.1:25808` | `docker compose logs aionui` 查看初始账号 |
+| [`paperclip`](paperclip/compose.sample.yml) | [paperclipai/paperclip](https://github.com/paperclipai/paperclip) | Agent 团队编排 | `127.0.0.1:3100` | 参照 [`.env.example`](paperclip/.env.example) 设置必填密钥 |
+| [`deepseek-harness`](deepseek-harness/compose.sample.yml) | [deepseek-ai/deepseek-harness](https://github.com/deepseek-ai/deepseek-harness) | DeepSeek Agent Web 端 | `127.0.0.1:3080` | `docker compose logs deepseek-harness` 查看登录链接 |
+| [`orca`](orca/compose.sample.yml) | [stablyai/orca](https://github.com/stablyai/orca) | Orca 客户端的远程运行时（非 Web UI） | `127.0.0.1:6768` | `docker compose logs orca` 复制 `orca://pair` 链接 |
+| [`dev-go`](dev-go/compose.sample.yml) | — | SSH 开发机（Go、Python、Node、Task） | `2222` | 设置 `PUBLIC_KEY` 后 `ssh -p 2222 apple@主机` |
 
-1. **DeepSeek Harness (`deepseek-harness`)**：
-   - 支持通过 `DSH_TOKEN` 固定 Web 登录 Token（留空时每次启动随机生成）。
-   - 适配容器网络与反向代理访问（支持 `DSH_PUBLIC_URL`、`DSH_TRUSTED_HOSTS` 与插件路由回环兼容），目录选择器默认起点为 `/workspace`。
-2. **T3 Code (`t3code`)**：
-   - 构建期移除产品遥测（PostHog、匿名设备标识）与 T3 Connect / Axiom 追踪上报。
-   - 兼容自动发现 `agy`（Antigravity）CLI。
-   - 容器启动时默认提示按需配对。可用 `docker compose exec t3code t3 auth pairing create --base-url http://127.0.0.1:3773` 生成本机配对链接。远程访问时用转发 WebSocket 的 HTTPS 反向代理，并将 `--base-url` 设为实际的 HTTPS 地址。设置 `T3CODE_PRINT_STARTUP_PAIRING=1` 可恢复开机打印配对令牌。
-3. **Paperclip (`paperclip`)**：
-   - 原生 Provider（Codex、Claude、OpenCode、Copilot）改为按需下载到持久缓存；补齐 HTTP 内网访问下的浏览器 `crypto.randomUUID` / `subtle.digest` 回退。
-4. **AionUi (`aionui`)**：
-   - 托管 Node 运行时目录以软链接复用镜像内置 Node，不重复下载。
+## 二、快速开始
 
-5. **Orca (`orca`)**：
-   - 使用上游无头服务端发行包 `orca-server-linux`（经 `orca-server-sha256sums.txt` 校验），以 `orca-ide serve` 运行远程运行时。
-   - 构建期默认禁用产品遥测（`ORCA_TELEMETRY_DISABLED=1`）；配对地址通过 `ORCA_PAIRING_ADDRESS` 注入 `--pairing-address`，配对链接见容器日志。
+```bash
+mkdir t3code && cd t3code
+curl -fsSLO https://raw.githubusercontent.com/nov12/build-images/main/t3code/compose.sample.yml
+mv compose.sample.yml compose.yml
+docker compose up -d
+```
 
-T3 Code、AionUi、Paseo 和 Paperclip 的 Compose 示例默认将 Web 端口发布到宿主机的 `127.0.0.1`。现有部署重新使用示例时，可以分别通过 `T3CODE_BIND_IP`、`AIONUI_BIND_IP`、`PASEO_BIND_IP`、`PAPERCLIP_BIND_IP` 设置宿主机监听地址。Orca 的 Compose 示例同样默认绑定 `127.0.0.1`（`ORCA_BIND_IP`），但它是供客户端配对的运行时服务而非 Web UI，远端访问请走 Tailscale 或认证隧道，不要直接暴露公网。
+- 示例中**未注释的项可直接使用**，注释项按需开启；必填项缺失时 `docker compose` 会直接报错提示。
+- 容器默认以 `666:666` 运行，可用 `PUID` / `PGID` 修改，挂载目录需该用户可写。
+- Agent CLI、开发工具和 Python 包通过 `AGENT_CLIS`、`EXTRA_TOOLS`、`PYTHON_PACKAGES` 在启动时按需安装，并随 home 卷持久化。详见[公共初始化脚本](docs/common.md)。
+- 宿主机无法直连 npm / GitHub / 模型 API 时再配置代理，见[出站代理](docs/common.md#六出站代理)。
+
+## 三、网络与安全默认值
+
+- Web 端口默认只绑定宿主机 `127.0.0.1`。局域网访问时设置 `<镜像>_BIND_IP`（`T3CODE_BIND_IP`、`PASEO_BIND_IP`、`AIONUI_BIND_IP`、`PAPERCLIP_BIND_IP`、`DSH_BIND_IP`、`ORCA_BIND_IP`）。
+- 远程访问使用 HTTPS 反向代理，需保留 `Host` 头并转发 WebSocket。
+- Orca 是供客户端配对的运行时服务，配对链接即凭据，只通过 Tailscale 或 SSH 隧道访问，不要暴露公网。
+- Paperclip 公网部署（HTTPS + 外部 PostgreSQL）使用 [`compose.public.sample.yml`](paperclip/compose.public.sample.yml)。
+
+## 四、相对上游的调整
+
+| 镜像 | 调整 |
+| --- | --- |
+| `t3code` | 构建期移除 PostHog 遥测、匿名设备标识和 T3 Connect / Axiom 追踪；自动发现 `agy`（Antigravity）CLI；启动日志默认不打印配对令牌（`T3CODE_PRINT_STARTUP_PAIRING=1` 恢复） |
+| `paperclip` | Codex、Claude、OpenCode、Copilot 等原生 Provider 改为按需下载到持久缓存；HTTP 内网访问时补齐浏览器 `crypto.randomUUID` / `subtle.digest` |
+| `aionui` | 托管 Node 运行时软链接到镜像内置 Node，不重复下载 |
+| `deepseek-harness` | `DSH_TOKEN` 固定 Web 登录令牌；支持 `DSH_PUBLIC_URL`、`DSH_TRUSTED_HOSTS` 和插件路由回环，适配反向代理；目录选择器起点为 `/workspace` |
+| `orca` | 使用校验过的上游无头服务端 `orca-server-linux`；默认禁用遥测；`ORCA_PAIRING_ADDRESS` 设置配对链接中的回连地址 |
+
+<details>
+<summary>T3 Code 远程配对</summary>
+
+通过 HTTPS 反向代理访问时，用实际地址生成配对链接：
+
+```bash
+docker compose exec t3code t3 auth pairing create --base-url https://t3.example.com
+```
+
+</details>

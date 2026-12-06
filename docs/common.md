@@ -131,7 +131,25 @@ uv 工具环境默认位于 `$UV_ENVIRONMENTS_ROOT/tools`（可用原生 `UV_TOO
 
 镜像环境提供默认路径，Bash 登录 shell 会按实际 home 和 `*_ROOT` 重新计算；`dev-go` 的 SSH 配置也传递这些变量。通过 `docker exec` 使用自定义根目录时建议执行 `bash -lc '你的命令'`；直接执行命令不会继承入口进程后来导出的环境变量。
 
-## 六、镜像要求
+## 六、出站代理
+
+宿主机能直连 npm、GitHub、PyPI 和模型 API 时不需要配置代理。需要时在 Compose 中取消注释 `HTTP_PROXY` / `HTTPS_PROXY`，作用范围包括启动安装、Agent CLI 和主服务自身的出站请求。
+
+| 行为 | 说明 |
+| --- | --- |
+| 大小写补齐 | 只设置大写或小写一种时，入口补齐另一种（curl 只读小写 `http_proxy`，部分工具只读大写），已有值不覆盖 |
+| 回环直连 | 设置任一代理后，`NO_PROXY` 自动追加 `localhost,127.0.0.1,::1`，健康检查、本机配对和插件回环不经过代理 |
+| Node 服务 | 同时导出 `NODE_USE_ENV_PROXY=1`，让 Node 内置 `fetch` / `http` 使用代理；显式设置该变量时保留原值 |
+| SSH 会话 | `dev-go` 把代理变量写入 sshd `SetEnv`，登录后的 shell 同样生效 |
+
+注意事项：
+
+- 代理地址必须是容器内可达的地址。`127.0.0.1` 指容器自身；使用宿主机代理时填局域网 IP，或在 Compose 中加 `extra_hosts: ["host.docker.internal:host-gateway"]` 后使用 `http://host.docker.internal:端口`。
+- 优先使用 HTTP(S) 代理。npm 和 Node 不支持 `ALL_PROXY` / SOCKS，`ALL_PROXY` 只对 curl 等部分工具生效。
+- 访问同一 Compose 中的其他服务、内网 Git 或私有镜像源时，把对应主机名或服务名加入 `NO_PROXY`。
+- 也可以在宿主机 `~/.docker/config.json` 的 `proxies` 中统一配置，Docker 会为新容器注入同样的变量，入口按上表处理。
+
+## 七、镜像要求
 
 - Linux/glibc（x86_64、arm64），Bash 4.3+，coreutils、findutils、awk、util-linux（flock）、libnss-wrapper、curl、CA 证书、tar、gzip、unzip、jq。CLI 另需 Node/npm；开发工具安装不依赖 Node。
 - 必备工具、动态库、编译链接器放 Dockerfile；common 不运行系统包管理器。CLI 更新固定使用镜像自带的 Node/npm，主服务也固定使用镜像自带的运行时，不随可选 Node/Bun 切换。

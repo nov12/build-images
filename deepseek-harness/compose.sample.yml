@@ -10,10 +10,10 @@ services:
     # UID:GID; mounts must be writable.
     user: "${PUID:-666}:${PGID:-666}"
 
-    # Local only; for LAN use "3080:3080" and set DSH_TRUSTED_HOSTS.
-    # Reverse proxies must preserve Host and forward WebSockets.
+    # Host binding. For LAN access set DSH_BIND_IP=0.0.0.0 and DSH_TRUSTED_HOSTS;
+    # reverse proxies must preserve Host and forward WebSockets.
     ports:
-      - "127.0.0.1:3080:3080"
+      - "${DSH_BIND_IP:-127.0.0.1}:3080:3080"
 
     environment:
       # Fixed Web login token (empty = random on startup; e.g. openssl rand -hex 32).
@@ -21,7 +21,7 @@ services:
 
       # read-only | workspace-write | danger-full-access
       DSH_PERMISSION_MODE: "${DSH_PERMISSION_MODE:-danger-full-access}"
-      
+
       # Browser-facing URL behind a reverse proxy.
       # DSH_PUBLIC_URL: "${DSH_PUBLIC_URL:?Set browser-facing URL}"
 
@@ -59,7 +59,11 @@ services:
       # Startup check interval in seconds; 0 = reuse.
       TOOLS_UPDATE_INTERVAL: "${TOOLS_UPDATE_INTERVAL:-86400}"
 
-      # Proxy URLs.
+      # Outbound proxy (optional): only when this host can't reach npm, GitHub, PyPI or
+      # model APIs directly. Covers startup installs, Agent CLIs and the app itself.
+      # Use an address reachable from the container (LAN IP or host.docker.internal),
+      # not 127.0.0.1. Prefer HTTP(S)_PROXY: npm and Node ignore ALL_PROXY/SOCKS.
+      # Loopback is always bypassed; add internal hosts or service names to NO_PROXY.
       # HTTP_PROXY: "${HTTP_PROXY:-}"
       # HTTPS_PROXY: "${HTTPS_PROXY:-}"
       # ALL_PROXY: "${ALL_PROXY:-}"

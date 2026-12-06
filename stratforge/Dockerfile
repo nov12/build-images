@@ -1,4 +1,3 @@
-
 # syntax=docker/dockerfile:1
 
 # 两个最终镜像使用同一 Python 版本和 Debian 发行版

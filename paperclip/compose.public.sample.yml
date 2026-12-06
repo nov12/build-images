@@ -93,7 +93,11 @@ services:
       # Startup check interval in seconds; 0 = reuse.
       TOOLS_UPDATE_INTERVAL: "${TOOLS_UPDATE_INTERVAL:-86400}"
 
-      # Proxy URLs.
+      # Outbound proxy (optional): only when this host can't reach npm, GitHub, PyPI or
+      # model APIs directly. Covers startup installs, Agent CLIs and the app itself.
+      # Use an address reachable from the container (LAN IP or host.docker.internal),
+      # not 127.0.0.1. Prefer HTTP(S)_PROXY: npm and Node ignore ALL_PROXY/SOCKS.
+      # Loopback is always bypassed; add internal hosts or service names to NO_PROXY.
       # HTTP_PROXY: "${HTTP_PROXY:-}"
       # HTTPS_PROXY: "${HTTPS_PROXY:-}"
       # ALL_PROXY: "${ALL_PROXY:-}"
