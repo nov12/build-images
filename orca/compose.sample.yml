@@ -1,0 +1,79 @@
+# Usage: copy the `orca://pair?code=...` link from `docker compose logs orca` into
+# the client's Settings → Remote Orca Servers → Add Server. The link carries the token.
+
+services:
+  orca:
+    image: ghcr.io/nov12/orca:latest
+    pull_policy: always
+    container_name: orca
+    restart: unless-stopped
+
+    # UID:GID; mounts must be writable.
+    user: "${PUID:-666}:${PGID:-666}"
+
+    # Host binding. Never expose publicly; use Tailscale or an SSH tunnel for remote access.
+    ports:
+      - "${ORCA_BIND_IP:-127.0.0.1}:6768:6768"
+
+    environment:
+      # Address written into pairing links; clients dial it back. Examples: 192.168.1.10
+      # (LAN), 100.64.1.20 (Tailscale), 127.0.0.1 (SSH forward ssh -L 6768:127.0.0.1:6768).
+      # Empty only works when the client is on this same host.
+      # ORCA_PAIRING_ADDRESS: "${ORCA_PAIRING_ADDRESS:-}"
+
+      # Private Git host tokens for hosted reviews (only when not using github.com).
+      # ORCA_GITEA_TOKEN: "${ORCA_GITEA_TOKEN:-}"
+      # ORCA_GITEA_API_BASE_URL: "${ORCA_GITEA_API_BASE_URL:-}"
+      # ORCA_BITBUCKET_EMAIL: "${ORCA_BITBUCKET_EMAIL:-}"
+      # ORCA_BITBUCKET_API_TOKEN: "${ORCA_BITBUCKET_API_TOKEN:-}"
+      # ORCA_AZURE_DEVOPS_USERNAME: "${ORCA_AZURE_DEVOPS_USERNAME:-}"
+      # ORCA_AZURE_DEVOPS_PAT: "${ORCA_AZURE_DEVOPS_PAT:-}"
+
+      # codex,claude,opencode,gemini,qwen,kimi,copilot,pi,cline,amp,agy | all | none (name@version except agy)
+      AGENT_CLIS: "${AGENT_CLIS-codex,claude,opencode,pi,kimi}"
+
+      # Update interval in seconds; 0 = startup only.
+      CLI_UPDATE_INTERVAL: "${CLI_UPDATE_INTERVAL:-86400}"
+
+      # skip | update | overwrite
+      CLI_INSTALL_MODE: "${CLI_INSTALL_MODE:-update}"
+
+      # go,dotnet,python,uv,rust,node,bun,deno,java | none (supports name@version)
+      EXTRA_TOOLS: "${EXTRA_TOOLS-}"
+
+      # Comma-separated Python packages, e.g. requests,ruff (auto-enables python).
+      PYTHON_PACKAGES: "${PYTHON_PACKAGES-}"
+
+      # skip | update | overwrite
+      TOOLS_INSTALL_MODE: "${TOOLS_INSTALL_MODE:-update}"
+
+      # Startup check interval in seconds; 0 = reuse.
+      TOOLS_UPDATE_INTERVAL: "${TOOLS_UPDATE_INTERVAL:-86400}"
+
+      # Proxy URLs.
+      # HTTP_PROXY: "${HTTP_PROXY:-}"
+      # HTTPS_PROXY: "${HTTPS_PROXY:-}"
+      # ALL_PROXY: "${ALL_PROXY:-}"
+      # NO_PROXY: "${NO_PROXY:-localhost,127.0.0.1,::1}"
+
+      # Provider API keys.
+      # OPENAI_API_KEY: "${OPENAI_API_KEY:-}"
+      # ANTHROPIC_API_KEY: "${ANTHROPIC_API_KEY:-}"
+      # GEMINI_API_KEY: "${GEMINI_API_KEY:-}"
+      # GOOGLE_API_KEY: "${GOOGLE_API_KEY:-}"
+
+    volumes:
+      # Orca data, CLI logins, and tools.
+      - orca-home:/home/node
+
+      # Project workspace.
+      - ./workspace:/workspace
+
+      # Shared CLI/tool mounts across containers.
+      # - /srv/shared/agent-cli:/home/node/agent-cli
+      # - /srv/shared/extra-tools:/home/node/extra-tools
+      # - /srv/shared/pythonlib:/home/node/pythonlib
+      # - /srv/shared/uvenvs:/home/node/uvenvs
+
+volumes:
+  orca-home:

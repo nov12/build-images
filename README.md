@@ -18,4 +18,8 @@
 4. **AionUi (`aionui`)**：
    - 托管 Node 运行时目录以软链接复用镜像内置 Node，不重复下载。
 
-T3 Code、AionUi、Paseo 和 Paperclip 的 Compose 示例默认将 Web 端口发布到宿主机的 `127.0.0.1`。现有部署重新使用示例时，可以分别通过 `T3CODE_BIND_IP`、`AIONUI_BIND_IP`、`PASEO_BIND_IP`、`PAPERCLIP_BIND_IP` 设置宿主机监听地址。
+5. **Orca (`orca`)**：
+   - 使用上游无头服务端发行包 `orca-server-linux`（经 `orca-server-sha256sums.txt` 校验），以 `orca-ide serve` 运行远程运行时。
+   - 构建期默认禁用产品遥测（`ORCA_TELEMETRY_DISABLED=1`）；配对地址通过 `ORCA_PAIRING_ADDRESS` 注入 `--pairing-address`，配对链接见容器日志。
+
+T3 Code、AionUi、Paseo 和 Paperclip 的 Compose 示例默认将 Web 端口发布到宿主机的 `127.0.0.1`。现有部署重新使用示例时，可以分别通过 `T3CODE_BIND_IP`、`AIONUI_BIND_IP`、`PASEO_BIND_IP`、`PAPERCLIP_BIND_IP` 设置宿主机监听地址。Orca 的 Compose 示例同样默认绑定 `127.0.0.1`（`ORCA_BIND_IP`），但它是供客户端配对的运行时服务而非 Web UI，远端访问请走 Tailscale 或认证隧道，不要直接暴露公网。

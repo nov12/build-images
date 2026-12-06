@@ -1,0 +1,135 @@
+name: Build Orca
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - "orca/**"
+      - "common/**"
+      - ".github/scripts/resolve-toolchains.sh"
+      - ".github/scripts/resolve-release.py"
+      - ".github/workflows/orca.build.yml"
+      - ".github/workflows/docker-release.yml"
+  push:
+    branches: [main]
+    paths:
+      - "orca/**"
+      - "common/**"
+      - ".github/scripts/resolve-toolchains.sh"
+      - ".github/scripts/resolve-release.py"
+      - ".github/workflows/orca.build.yml"
+      - ".github/workflows/docker-release.yml"
+  schedule:
+    - cron: "7 4 * * *"
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: orca-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  resolve:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    outputs:
+      version: ${{ steps.resolve.outputs.version }}
+      build: ${{ steps.resolve.outputs.build }}
+      args: ${{ steps.resolve.outputs.args }}
+      build_key: ${{ steps.resolve.outputs.build_key }}
+      node_version: ${{ steps.toolchains.outputs.node_version }}
+      upstream_commit: ${{ steps.resolve.outputs.commit }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Resolve current LTS toolchains
+        id: toolchains
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          bash -n .github/scripts/resolve-toolchains.sh
+          bash .github/scripts/resolve-toolchains.sh
+      - name: Check startup script syntax
+        run: |
+          find common -type f -name '*.sh' -print0 | xargs -0 -r -n 1 bash -n
+          bash -n orca/entrypoint.sh
+          docker compose -f orca/compose.sample.yml config --quiet
+      - name: Resolve stable release
+        id: resolve
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NODE_VERSION: ${{ steps.toolchains.outputs.node_version }}
+        run: |
+          set -euo pipefail
+          tag="$(python3 .github/scripts/resolve-release.py stablyai/orca)"
+          [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          commit="$(gh api "repos/stablyai/orca/commits/$tag" --jq .sha)"
+          [[ "$commit" =~ ^[a-f0-9]{40}$ ]]
+          echo "commit=$commit" >> "$GITHUB_OUTPUT"
+          printf 'Source release %s commit: %s\n' "$tag" "$commit" >> "$GITHUB_STEP_SUMMARY"
+          version="${tag#v}"
+          gh api "repos/stablyai/orca/releases/tags/$tag" \
+            --jq '.assets[] | select(.name | test("^orca-server-(linux-(x64|arm64)\\.tar\\.gz|sha256sums\\.txt)$")) | .name' \
+            | diff -u - <(printf '%s\n' orca-server-linux-arm64.tar.gz orca-server-linux-x64.tar.gz orca-server-sha256sums.txt)
+          build_key="$(
+            {
+              printf '%s\n' "$version" "$commit" "$NODE_VERSION"
+              find common -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum
+              sha256sum .github/scripts/resolve-toolchains.sh .github/scripts/resolve-release.py orca/Dockerfile orca/entrypoint.sh \
+                .github/workflows/orca.build.yml .github/workflows/docker-release.yml
+            } | sha256sum | cut -d ' ' -f1
+          )"
+          {
+            echo "args=ORCA_VERSION=$version"
+            echo "version=orca-$version"
+            echo "build_key=$build_key"
+            echo 'build=true'
+          } >> "$GITHUB_OUTPUT"
+
+  release:
+    needs: resolve
+    if: needs.resolve.outputs.build == 'true'
+    uses: ./.github/workflows/docker-release.yml
+    with:
+      project: orca
+      check-numeric-user: true
+      numeric-user-mounts: |
+        /home/node
+        /data
+      check-command: |
+        find /usr/local/lib/container-common -type f -name '*.sh' -print0 | xargs -0 -r -n 1 bash -n
+        bash -n /usr/local/lib/orca/entrypoint.sh
+        AGENT_CLIS=none CLI_UPDATE_INTERVAL=0 /usr/local/lib/orca/entrypoint.sh orca-ide --version
+      context: .
+      upstream-revision: ${{ needs.resolve.outputs.upstream_commit }}
+      upstream-repository: stablyai/orca
+      upstream-version-prefix: orca-
+      version: ${{ needs.resolve.outputs.version }}
+      build-args: |
+        NODE_VERSION=${{ needs.resolve.outputs.node_version }}
+        ${{ needs.resolve.outputs.args }}
+      build-key: ${{ needs.resolve.outputs.build_key }}
+      security-rebuild: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}
+      record-build: true
+      record-command: |
+        node --version
+        npm --version
+        orca-ide --version
+        cat /opt/orca/VERSION
+        find /usr/local/share/build-images -type f -print -exec cat {} \;
+        dpkg-query -W
+      check-startup: true
+      startup-command: |
+        docker run -d --network none \
+          -e AGENT_CLIS=none -e EXTRA_TOOLS=none -e PYTHON_PACKAGES=none \
+          -e CLI_UPDATE_INTERVAL=0 "$CHECK_IMAGE"
+      startup-check-command: |
+        docker exec "$CHECK_CONTAINER" sh -ec 'code="$(curl -s -o /dev/null -w "%{http_code}" --max-time 5 http://127.0.0.1:6768/)"; test "$code" != 000'
+        startup_logs="$(docker logs "$CHECK_CONTAINER" 2>&1)"
+        grep -Fq 'Orca server ready' <<<"$startup_logs"
+        grep -Fq 'Pairing URL: orca://pair?code=' <<<"$startup_logs"
+      publish: ${{ github.event_name != 'pull_request' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
