@@ -23,6 +23,7 @@ SSH_CONFIG_DIR="${CONFIG_DIR}/ssh"
 SSHD_CONFIG_DIR="/etc/ssh/sshd_config.d"
 SSHD_CONFIG="${SSHD_CONFIG_DIR}/00-container.conf"
 
+# shellcheck source=../common/init.sh
 source /usr/local/lib/container-common/init.sh
 # SSH 会话不继承容器环境，先补齐代理变量再写入 SetEnv。
 common_proxy_environment
@@ -258,6 +259,7 @@ case "${AGENT_CLIS-codex,claude,opencode}" in
 esac
 
 runuser -u "$USER_NAME" -- bash -ec '
+  # shellcheck source=../common/init.sh
   source /usr/local/lib/container-common/init.sh
   common_run_updates
 ' &

@@ -4,12 +4,18 @@ on:
   pull_request:
     paths:
       - common/**
+      - "*/entrypoint.sh"
+      - "*/compose*.sample.yml"
+      - "*/.env.example"
       - .github/scripts/**
       - .github/workflows/**
       - .github/actionlint.yaml
   push:
     paths:
       - common/**
+      - "*/entrypoint.sh"
+      - "*/compose*.sample.yml"
+      - "*/.env.example"
       - .github/scripts/**
       - .github/workflows/**
       - .github/actionlint.yaml
@@ -38,5 +44,24 @@ jobs:
       - name: Check shell scripts
         run: |
           shellcheck -a -x -P SCRIPTDIR -P common common/init.sh common/python-command.sh common/profile.sh
+          # 每个入口单独检查，避免跨文件的同名变量互相干扰。
+          for script in */entrypoint.sh; do
+            shellcheck -a -x -P SCRIPTDIR -P common "$script"
+          done
+      - name: Check proxy normalization
+        run: bash .github/scripts/test-proxy.sh
+      # 示例不参与镜像构建，在此统一校验语法和公共配置段。
+      - name: Check Compose samples
+        env:
+          PASEO_PASSWORD: validation-only
+          BETTER_AUTH_SECRET: validation-only
+          PAPERCLIP_TOOL_ACTION_SIGNING_SECRET: validation-only
+          PAPERCLIP_PUBLIC_URL: https://paperclip.example.com
+          DATABASE_URL: postgresql://paperclip:validation-only@db.example.com:5432/paperclip
+        run: |
+          python3 .github/scripts/check-compose-samples.py
+          for sample in */compose*.sample.yml; do
+            docker compose -f "$sample" config --quiet
+          done
       - name: Check Python scripts syntax
         run: python3 -m py_compile .github/scripts/*.py

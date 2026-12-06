@@ -1,11 +1,13 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
 
+# shellcheck source=../common/init.sh
 source /usr/local/lib/container-common/init.sh
 common_initialize
 
 if [[ -z "${CODEX_PATH:-}" ]] && command -v codex >/dev/null 2>&1; then
-  export CODEX_PATH="$(command -v codex)"
+  CODEX_PATH="$(command -v codex)"
+  export CODEX_PATH
 fi
 
 export PAPERCLIP_PROVIDER_CACHE="${PAPERCLIP_PROVIDER_CACHE:-${AGENT_CLI_ROOT:-$HOME/agent-cli}/paperclip-native}"

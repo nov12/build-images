@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
 
+# shellcheck source=../common/init.sh
 source /usr/local/lib/container-common/init.sh
 common_prepare_user
 

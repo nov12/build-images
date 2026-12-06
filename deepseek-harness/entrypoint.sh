@@ -59,7 +59,7 @@ dsh_trim_install() {
 }
 
 dsh_web_args() {
-  local -n result="$1"
+  local -n web_args="$1"
   local host="${DSH_HOST:-}" address fallback='127.0.0.1' trusted="${DSH_TRUSTED_HOSTS:-}"
   local -a hosts=()
   if [[ -z "$host" ]]; then
@@ -70,11 +70,11 @@ dsh_web_args() {
     done
     host="${host:-$fallback}"
   fi
-  result=(dsh web --no-open --host "$host" --port 3080)
-  [[ -z "${DSH_PUBLIC_URL:-}" ]] || result+=(--public-url "$DSH_PUBLIC_URL")
+  web_args=(dsh web --no-open --host "$host" --port 3080)
+  [[ -z "${DSH_PUBLIC_URL:-}" ]] || web_args+=(--public-url "$DSH_PUBLIC_URL")
   trusted="${trusted//,/ }"
   read -r -a hosts <<<"${trusted//$'\n'/ }"
-  for address in "${hosts[@]}"; do result+=(--trusted-host "$address"); done
+  for address in "${hosts[@]}"; do web_args+=(--trusted-host "$address"); done
 }
 
 main() {
