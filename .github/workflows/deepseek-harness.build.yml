@@ -57,7 +57,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           bash -n .github/scripts/resolve-toolchains.sh
-          bash .github/scripts/resolve-toolchains.sh
+          bash .github/scripts/resolve-toolchains.sh uv
       - name: Set up Node
         uses: actions/setup-node@v7
         with:
@@ -75,6 +75,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           NODE_VERSION: ${{ steps.toolchains.outputs.node_version }}
+          UV_VERSION: ${{ steps.toolchains.outputs.uv_version }}
         run: |
           set -euo pipefail
           # DSH releases are currently prereleases; /releases/latest excludes them.
@@ -92,9 +93,7 @@ jobs:
           cat dsh-release.json >> "$GITHUB_STEP_SUMMARY"
           pnpm_version="$(npm view pnpm@latest version)"
           [[ "$pnpm_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]
-          uv_version="$(gh api repos/astral-sh/uv/releases/latest --jq .tag_name)"
-          uv_version="${uv_version#v}"
-          [[ "$uv_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          uv_version="$UV_VERSION"
           build_key="$(bash .github/scripts/build-key.sh deepseek-harness "$version" "$integrity" "$commit" "$pnpm_version" "$uv_version" "$NODE_VERSION")"
           {
             echo "version=dsh-$version"

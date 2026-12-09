@@ -53,7 +53,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           bash -n .github/scripts/resolve-toolchains.sh
-          bash .github/scripts/resolve-toolchains.sh
+          bash .github/scripts/resolve-toolchains.sh go python
       - name: Check startup script syntax
         run: |
           find common -type f -name '*.sh' -print0 | xargs -0 -r -n 1 bash -n
@@ -64,20 +64,10 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           NODE_VERSION: ${{ steps.toolchains.outputs.node_version }}
+          GO_VERSION: ${{ steps.toolchains.outputs.go_version }}
+          PYTHON_VERSION: ${{ steps.toolchains.outputs.python_version }}
         run: |
           set -euo pipefail
-          curl -fsSL --retry 3 --max-time 30 'https://go.dev/dl/?mode=json' > "$RUNNER_TEMP/go.json"
-          GO_VERSION="$(jq -er '
-            [.[] | select(.stable == true) | .version | ltrimstr("go")]
-            | sort_by(split(".") | map(tonumber)) | last
-          ' "$RUNNER_TEMP/go.json")"
-          curl -fsSL --retry 3 --max-time 30 \
-            'https://www.python.org/api/v2/downloads/release/?is_published=true&pre_release=false' > "$RUNNER_TEMP/python.json"
-          PYTHON_VERSION="$(jq -er '
-            [.[] | select(.is_published == true and .pre_release == false)
-              | .name | sub("^Python "; "") | select(test("^[0-9]+\\.[0-9]+\\.[0-9]+$"))]
-            | sort_by(split(".") | map(tonumber)) | last
-          ' "$RUNNER_TEMP/python.json")"
           task_version="$(gh api repos/go-task/task/releases/latest --jq .tag_name)"
           for version in "$GO_VERSION" "$NODE_VERSION" "$PYTHON_VERSION" "${task_version#v}"; do
             [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
