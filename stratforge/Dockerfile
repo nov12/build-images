@@ -1,7 +1,8 @@
 # syntax=docker/dockerfile:1
 
-# 两个最终镜像使用同一 Python 版本和 Debian 发行版
-ARG PYTHON_VERSION=3.13.15
+# 所有最终镜像使用同一 Python 版本和 Debian 发行版
+# CuPy 暂无 Python 3.15 预编译包，GPU 镜像需要保持在 3.14
+ARG PYTHON_VERSION=3.14.11
 
 # 构建和运行时均可指定时区
 ARG TZ=Asia/Shanghai
@@ -31,6 +32,15 @@ FROM deps-base AS research-deps
 
 RUN /opt/venv/bin/python -m pip install --no-cache-dir --no-compile --only-binary=:all: \
         --group /tmp/pyproject.toml:research-image \
+    && /opt/venv/bin/python -m pip check \
+    && /opt/venv/bin/python -m pip freeze > /opt/venv/requirements.freeze.txt \
+    && /opt/venv/bin/python -m pip uninstall -y pip
+
+# GPU 研究依赖，在研究依赖基础上增加 CuPy 及 CUDA 用户态运行库，宿主机驱动由容器运行时挂载
+FROM deps-base AS research-cuda-deps
+
+RUN /opt/venv/bin/python -m pip install --no-cache-dir --no-compile --only-binary=:all: \
+        --group /tmp/pyproject.toml:research-cuda-image \
     && /opt/venv/bin/python -m pip check \
     && /opt/venv/bin/python -m pip freeze > /opt/venv/requirements.freeze.txt \
     && /opt/venv/bin/python -m pip uninstall -y pip
@@ -79,11 +89,8 @@ ENTRYPOINT ["python", "-m", "strategy_engine"]
 
 CMD ["--help"]
 
-# 研究运行镜像
-FROM runtime AS research
-
-# 仅复制研究依赖
-COPY --from=research-deps /opt/venv /opt/venv
+# 研究运行环境，CPU 和 GPU 镜像共用
+FROM runtime AS research-runtime
 
 # 启动研究 Web 服务时需监听 0.0.0.0 和此端口
 ARG RESEARCH_PORT=8765
@@ -98,3 +105,18 @@ VOLUME ["/pythonlib/strategy_engine", "/research"]
 ENTRYPOINT ["python", "-m", "strategy_engine.research.cli"]
 
 CMD ["--help"]
+
+# 研究运行镜像
+FROM research-runtime AS research
+
+# 仅复制研究依赖
+COPY --from=research-deps /opt/venv /opt/venv
+
+# GPU 研究运行镜像，需宿主机安装 NVIDIA 驱动和 Container Toolkit，并以 --gpus 启动
+FROM research-runtime AS research-cuda
+
+# 未设置时 Container Toolkit 只挂载 utility，缺少 libcuda 会导致 CuPy 无法使用 GPU
+ENV NVIDIA_DRIVER_CAPABILITIES="compute,utility"
+
+# 仅复制 GPU 研究依赖
+COPY --from=research-cuda-deps /opt/venv /opt/venv

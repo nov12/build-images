@@ -69,6 +69,11 @@ on:
       roles:
         type: string
         default: '[""]'
+      # 角色到镜像的映射：{"<角色>": "<名称后缀>[:<变体标签>]"}，未列出的角色以角色名为后缀。
+      # 带变体标签的角色发布到同一镜像，标签为 <变体标签> 和 <版本>-<变体标签>，不更新 latest。
+      images:
+        type: string
+        default: '{}'
       upstream-repository:
         type: string
         default: ""
@@ -113,6 +118,7 @@ jobs:
           SKIP_ALLOWED: ${{ github.event_name == 'schedule' && inputs.publish && inputs.build-key != '' }}
           PROJECT: ${{ inputs.project }}
           ROLES: ${{ inputs.roles }}
+          IMAGES: ${{ inputs.images }}
           BUILD_KEY: ${{ inputs.build-key }}
           MAX_AGE_DAYS: 7
         run: |
@@ -120,13 +126,16 @@ jobs:
           note() { printf '%s\n' "$*" | tee -a "$GITHUB_STEP_SUMMARY"; }
           # 返回 0 表示需要重建；每个命令显式处理失败，不依赖 set -e。
           needs_build() {
-            local role image raw created published age upgrades
+            local role spec name variant image raw created published age upgrades
             local -a roles=()
             [[ "$SKIP_ALLOWED" == true ]] || { note "Build: not a scheduled release"; return 0; }
             mapfile -t roles < <(jq -r '.[]' <<<"$ROLES") || return 0
             (( ${#roles[@]} > 0 )) || return 0
             for role in "${roles[@]}"; do
-              image="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/$PROJECT${role:+-$role}:latest"
+              spec="$(jq -r --arg role "$role" '.[$role] // $role' <<<"$IMAGES")" || return 0
+              name="${spec%%:*}" variant=''
+              [[ "$spec" != *:* ]] || variant="${spec#*:}"
+              image="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/$PROJECT${name:+-$name}:${variant:-latest}"
               raw="$(docker buildx imagetools inspect "$image" --raw)" || { note "Build: $image not found"; return 0; }
               jq -e --arg key "$BUILD_KEY" '.annotations["io.build-images.build-key"] == $key' <<<"$raw" >/dev/null \
                 || { note "Build: inputs of $image changed"; return 0; }
@@ -360,10 +369,14 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           PROJECT: ${{ inputs.project }}
           ROLE: ${{ matrix.role }}
+          IMAGES: ${{ inputs.images }}
           ARCH: ${{ matrix.arch }}
         run: |
           set -euo pipefail
-          image="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/$PROJECT${ROLE:+-$ROLE}"
+          spec="$(jq -r --arg role "$ROLE" '.[$role] // $role' <<<"$IMAGES")"
+          name="${spec%%:*}" variant=''
+          [[ "$spec" != *:* ]] || variant="${spec#*:}"
+          image="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/$PROJECT${name:+-$name}"
           skopeo inspect --raw "oci-archive:$RUNNER_TEMP/image.tar" > "$RUNNER_TEMP/manifest.json"
           digest="sha256:$(sha256sum "$RUNNER_TEMP/manifest.json" | cut -d ' ' -f1)"
           printf '%s' "$GH_TOKEN" | skopeo login --authfile "$RUNNER_TEMP/auth.json" --username "$GITHUB_ACTOR" --password-stdin ghcr.io
@@ -374,7 +387,7 @@ jobs:
           test "sha256:$(sha256sum "$RUNNER_TEMP/remote.json" | cut -d ' ' -f1)" = "$digest"
           mkdir -p _digests
           printf '%s\n' "$digest" > "_digests/$PROJECT${ROLE:+-$ROLE}-$ARCH.txt"
-          printf '%s%s (%s): %s\n' "$PROJECT" "${ROLE:+-$ROLE}" "$ARCH" "$digest" >> "$GITHUB_STEP_SUMMARY"
+          printf '%s%s%s (%s): %s\n' "$PROJECT" "${name:+-$name}" "${variant:+:$variant}" "$ARCH" "$digest" >> "$GITHUB_STEP_SUMMARY"
       - name: Upload verified digest
         if: inputs.publish && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && github.event_name != 'pull_request'
         uses: actions/upload-artifact@v7
@@ -421,6 +434,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           PROJECT: ${{ inputs.project }}
           ROLE: ${{ matrix.role }}
+          IMAGES: ${{ inputs.images }}
           VERSION: ${{ inputs.version }}
           BUILD_KEY: ${{ inputs.build-key }}
           UPSTREAM_REPOSITORY: ${{ inputs.upstream-repository }}
@@ -430,7 +444,13 @@ jobs:
           RECORD_BUILD: ${{ inputs.record-build }}
         run: |
           set -euo pipefail
-          image="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/$PROJECT${ROLE:+-$ROLE}"
+          spec="$(jq -r --arg role "$ROLE" '.[$role] // $role' <<<"$IMAGES")"
+          name="${spec%%:*}" variant=''
+          [[ "$spec" != *:* ]] || variant="${spec#*:}"
+          image="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/$PROJECT${name:+-$name}"
+          # 变体镜像与默认镜像共用同一仓库，只写入自己的标签，不更新 latest。
+          version_tag="$VERSION${variant:+-$variant}"
+          moving_tag="${variant:-latest}"
           refs=()
           for arch in amd64 arm64; do
             digest="$(cat "_digests/$PROJECT${ROLE:+-$ROLE}-$arch.txt")"
@@ -446,8 +466,8 @@ jobs:
           fi
           # 定时任务据此判断发布年龄，限制未纳入 build-key 的漂移（如 uv:latest）。
           annotations+=(--annotation "index:org.opencontainers.image.created=$(date -u +%Y-%m-%dT%H:%M:%SZ)")
-          docker buildx imagetools create "${annotations[@]}" --tag "$image:$VERSION" "${refs[@]}"
-          docker buildx imagetools inspect "$image:$VERSION" --raw > manifest.json
+          docker buildx imagetools create "${annotations[@]}" --tag "$image:$version_tag" "${refs[@]}"
+          docker buildx imagetools inspect "$image:$version_tag" --raw > manifest.json
           jq -e '[.manifests[] | .platform | "\(.os)/\(.architecture)"] | sort == ["linux/amd64", "linux/arm64"]' manifest.json
           for arch in amd64 arm64; do
             expected="$(cat "_digests/$PROJECT${ROLE:+-$ROLE}-$arch.txt")"
@@ -455,7 +475,7 @@ jobs:
           done
           head="$(gh api "repos/$GITHUB_REPOSITORY/commits/${{ github.event.repository.default_branch }}" --jq .sha)"
           if [[ "$head" != "$GITHUB_SHA" ]]; then
-            echo '::notice::Default branch advanced; preserving latest'
+            echo "::notice::Default branch advanced; preserving $moving_tag"
             exit 0
           fi
           if [[ -n "$UPSTREAM_REPOSITORY" ]]; then
@@ -467,8 +487,39 @@ jobs:
             test "${UPSTREAM_VERSION_PREFIX}${current#"$UPSTREAM_TAG_PREFIX"}" = "$VERSION"
           fi
           manifest_digest="sha256:$(sha256sum manifest.json | cut -d ' ' -f1)"
-          docker buildx imagetools create --tag "$image:latest" "$image@$manifest_digest"
-          docker buildx imagetools inspect "$image:latest" --raw > latest.json
-          cmp manifest.json latest.json
-          printf 'Published %s:%s and latest: %s\n' "$image" "$VERSION" "$manifest_digest" >> "$GITHUB_STEP_SUMMARY"
-          python3 .github/scripts/prune-images.py "$GITHUB_REPOSITORY_OWNER" "$PROJECT${ROLE:+-$ROLE}" --apply
+          docker buildx imagetools create --tag "$image:$moving_tag" "$image@$manifest_digest"
+          docker buildx imagetools inspect "$image:$moving_tag" --raw > moving.json
+          cmp manifest.json moving.json
+          printf 'Published %s:%s and %s: %s\n' "$image" "$version_tag" "$moving_tag" "$manifest_digest" >> "$GITHUB_STEP_SUMMARY"
+
+  # 同一镜像的多个变体并行发布，清理必须等全部标签就绪，否则会误删尚未打标签的摘要
+  prune:
+    needs: publish
+    if: inputs.publish && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && github.event_name != 'pull_request'
+    permissions:
+      contents: read
+      packages: write
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Prune orphaned versions
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PROJECT: ${{ inputs.project }}
+          ROLES: ${{ inputs.roles }}
+          IMAGES: ${{ inputs.images }}
+        run: |
+          set -euo pipefail
+          packages=()
+          while IFS= read -r role; do
+            spec="$(jq -r --arg role "$role" '.[$role] // $role' <<<"$IMAGES")"
+            name="${spec%%:*}"
+            packages+=("$PROJECT${name:+-$name}")
+          done < <(jq -r '.[]' <<<"$ROLES")
+          while IFS= read -r package; do
+            python3 .github/scripts/prune-images.py "$GITHUB_REPOSITORY_OWNER" "$package" --apply
+          done < <(printf '%s\n' "${packages[@]}" | sort -u)
