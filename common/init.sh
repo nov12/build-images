@@ -19,6 +19,7 @@ common_updates_enabled() {
   case "$AGENT_CLI_MANAGER_SELECTED" in
     '' | none) return 1 ;;
   esac
+  [[ "${TOOLS_ROLE:-local}" != readonly ]] || return 1
   [[ "${CLI_INSTALL_MODE:-update}" != skip ]] || return 1
   [[ "${CLI_UPDATE_INTERVAL:-86400}" =~ ^[1-9][0-9]*$ ]]
 }
@@ -57,6 +58,12 @@ common_run_updates() {
   mkdir -p -- "$PYTHON_PACKAGES_ROOT" "$UV_ENVIRONMENTS_ROOT" || return
   common_python_publish_uv || return
   agent_cli_initialize || return
+  # 只读角色只生成本容器入口，没有更新任务。
+  if [[ "${TOOLS_ROLE:-local}" == readonly ]]; then
+    extra_tools_initialize
+    common_python_publish_uv
+    return
+  fi
   common_update_once
   local tools_pid=''
   if extra_tools_enabled; then

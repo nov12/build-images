@@ -2,6 +2,8 @@
 
 source "${BASH_SOURCE[0]%/*}/extra-tools/paths.sh"
 
+AGENT_CLI_ALL='codex,claude,opencode,gemini,qwen,kimi,copilot,pi,cline,amp,agy'
+
 agent_cli_log() {
   printf '[agent-update] %s\n' "$*"
 }
@@ -9,6 +11,9 @@ agent_cli_log() {
 # 判断由本脚本管理的 Agent CLI 是否正在运行
 agent_cli_is_running() {
   local name="$1" proc cmd exe
+
+  # 管理端看不到消费容器的进程；入口原子切换，旧版本保留到显式 prune。
+  [[ "${TOOLS_ROLE:-local}" != manage ]] || return 1
 
   for proc in /proc/[0-9]*; do
     [[ -r "$proc/cmdline" ]] || continue
@@ -34,6 +39,7 @@ agent_cli_is_running() {
 agent_cli_prune_old() {
   local name="$1" keep="$2"
 
+  [[ "${TOOLS_ROLE:-local}" != manage ]] || return 0
   agent_cli_is_running "$name" && return 0
 
   find "$AGENT_CLI_MANAGER_ROOT/releases/$name" \
@@ -70,6 +76,10 @@ agent_cli_reuse_existing() {
   local name="$1" wanted="${2:-}" request="${3:-latest}" binary output version highest
   while IFS= read -r binary; do
     [[ -x "$binary" ]] || continue
+    if [[ "${TOOLS_ROLE:-local}" == manage ]]; then
+      # 共享入口只能指向共享卷内的安装，镜像自带的同名命令在其他容器中不存在。
+      common_path_within "$(readlink -f -- "$binary")" "$AGENT_CLI_MANAGER_ROOT" || continue
+    fi
     output="$(PATH="$AGENT_CLI_MANAGER_PATH" timeout 15s "$binary" --version 2>&1)" || continue
     version=unknown
     if [[ "$output" =~ ([0-9]+\.[0-9]+\.[0-9]+([+-][0-9A-Za-z.-]+)?) ]]; then version="${BASH_REMATCH[1]}"; fi
@@ -147,6 +157,7 @@ for (const version of versions) {
   if [[ "$mode" == overwrite ]] || ! timeout 15s "$dest/node_modules/.bin/$name" \
     --version >/dev/null 2>&1; then
     stage="$(mktemp -d "$AGENT_CLI_MANAGER_ROOT/releases/$name/.stage.XXXXXXXX")" || return 1
+    common_shared_directory_mode "$stage" || { rm -rf -- "$stage"; return 1; }
 
     # 为当前 CLI 创建独立 npm 项目，允许必要的安装脚本
     if ! NODE_STAGE="$stage" NODE_PKG="$package" "$AGENT_CLI_MANAGER_NODE" <<'NODE'
@@ -243,7 +254,7 @@ NODE
   agent_cli_prune_old "$name" "${dest##*/}"
 
   # 清理旧脚本留下的全局 npm 安装
-  if ! agent_cli_is_running "$name"; then
+  if [[ "${TOOLS_ROLE:-local}" != manage ]] && ! agent_cli_is_running "$name"; then
     rm -rf -- "$AGENT_CLI_MANAGER_ROOT/lib/node_modules/$package"
   fi
 }
@@ -265,6 +276,7 @@ agent_cli_update_agy() {
     installer="$(mktemp)" || return 1
     mkdir -p "$AGENT_CLI_MANAGER_ROOT/releases/agy" || { rm -f -- "$installer"; return 1; }
     stage="$(mktemp -d "$AGENT_CLI_MANAGER_ROOT/releases/agy/install.XXXXXXXX")" || { rm -f -- "$installer"; return 1; }
+    common_shared_directory_mode "$stage" || { rm -f -- "$installer"; rm -rf -- "$stage"; return 1; }
 
     if curl -fsSL --retry 2 --max-time 90 \
       https://antigravity.google/cli/install.sh \
@@ -321,6 +333,7 @@ agent_cli_update_agent() {
 
 # 按环境变量安装、检查和更新选中的 CLI
 agent_cli_update_all() {
+  [[ "${TOOLS_ROLE:-local}" != readonly ]] || return 0
   mkdir -p "$AGENT_CLI_MANAGER_ROOT/bin" "$AGENT_CLI_MANAGER_ROOT/releases" || {
     agent_cli_log "CLI directory is not writable"
     return 1
@@ -333,7 +346,7 @@ agent_cli_update_all() {
 
   case "$selected" in
     all)
-      selected="codex,claude,opencode,gemini,qwen,kimi,copilot,pi,cline,amp,agy"
+      selected="$AGENT_CLI_ALL"
       ;;
     none)
       selected=""
@@ -376,6 +389,7 @@ agent_cli_update_all() {
 agent_cli_initialize() {
   local tools_root tools_bin profile_bin packages_bin path_entry
   local -a path_entries=()
+  tools_role >/dev/null || return
   tools_root="$(extra_tools_root)" || return
   tools_bin="$(realpath -m -- "$tools_root/bin")" || return
   profile_bin="$(extra_tools_profile_directory)" || return
@@ -396,6 +410,11 @@ agent_cli_initialize() {
   AGENT_CLI_MANAGER_SELECTED="${AGENT_CLI_MANAGER_SELECTED//[[:space:]]/}"
   export PATH="$AGENT_CLI_MANAGER_ROOT/bin:$PATH"
 
+  if [[ "${TOOLS_ROLE:-local}" == readonly ]]; then
+    agent_cli_check_shared
+    return 0
+  fi
+
   case "$AGENT_CLI_MANAGER_SELECTED" in
     '' | none) return 0 ;;
   esac
@@ -410,4 +429,160 @@ agent_cli_initialize() {
     return 1
   fi
 
+}
+
+# 输出所选 CLI 规格（name 或 name@version），每行一个；all 展开为全部支持的 CLI。
+agent_cli_selected_specifications() {
+  local selected="$AGENT_CLI_MANAGER_SELECTED" specification
+  local -a specifications=()
+  local -A seen=()
+  case "$selected" in
+    all) selected="$AGENT_CLI_ALL" ;;
+    none) selected='' ;;
+  esac
+  IFS=',' read -r -a specifications <<<"$selected"
+  for specification in "${specifications[@]}"; do
+    [[ -n "${specification%%@*}" && -z "${seen[${specification%%@*}]+x}" ]] || continue
+    seen[${specification%%@*}]=1
+    printf '%s\n' "$specification"
+  done
+}
+
+# 入口可执行且真实路径位于 AGENT_CLI_ROOT 内时，输出真实路径。
+agent_cli_entry_target() {
+  local target
+  target="$(readlink -f -- "$AGENT_CLI_MANAGER_ROOT/bin/$1" 2>/dev/null)" || return 1
+  [[ -f "$target" && -x "$target" ]] && common_path_within "$target" "$AGENT_CLI_MANAGER_ROOT" || return 1
+  printf '%s\n' "$target"
+}
+
+# 只读角色：只检查共享卷中是否有所选 CLI，不安装、不写入，缺失时报错并继续启动。
+agent_cli_check_shared() {
+  local specification name request output version
+  while IFS= read -r specification; do
+    name="${specification%%@*}"
+    if ! agent_cli_entry_target "$name" >/dev/null; then
+      agent_cli_log "ERROR: $name is not installed in shared $AGENT_CLI_MANAGER_ROOT; run tool-manager install" >&2
+      continue
+    fi
+    [[ "$specification" == *@* && "$name" != agy ]] || continue
+    request="${specification#*@}"
+    [[ "$request" != latest && "$request" != stable ]] || continue
+    output="$(timeout 15s "$AGENT_CLI_MANAGER_ROOT/bin/$name" --version 2>&1 || true)"
+    version=unknown
+    if [[ "$output" =~ ([0-9]+\.[0-9]+\.[0-9]+([+-][0-9A-Za-z.-]+)?) ]]; then version="${BASH_REMATCH[1]}"; fi
+    agent_cli_version_matches "$version" "$request" ||
+      agent_cli_log "WARNING: shared $name is $version, not $request; the shared entry is used as is" >&2
+  done < <(agent_cli_selected_specifications)
+}
+
+# 输出入口当前指向的版本目录（releases/<name>/<目录>）。
+agent_cli_current_release() {
+  local name="$1" target
+  target="$(agent_cli_entry_target "$name")" || return 0
+  [[ "$target" == "$AGENT_CLI_MANAGER_ROOT/releases/$name/"* ]] || return 0
+  target="${target#"$AGENT_CLI_MANAGER_ROOT/releases/$name/"}"
+  printf '%s\n' "$AGENT_CLI_MANAGER_ROOT/releases/$name/${target%%/*}"
+}
+
+# 按新旧顺序输出版本目录：npm CLI 按版本号，agy 的安装目录没有版本号，按修改时间。
+agent_cli_release_order() {
+  local name="$1" directory="$AGENT_CLI_MANAGER_ROOT/releases/$1" release
+  if [[ "$name" == agy ]]; then
+    find "$directory" -mindepth 1 -maxdepth 1 -type d ! -name '.*' -printf '%T@\t%p\n' | sort -rn | cut -f2-
+  else
+    find "$directory" -mindepth 1 -maxdepth 1 -type d ! -name '.*' -printf '%f\n' | sort -Vr |
+      while IFS= read -r release; do printf '%s/%s\n' "$directory" "$release"; done
+  fi
+}
+
+# 共享卷中已安装 CLI 的名称。
+agent_cli_installed_names() {
+  local name
+  local -a names=()
+  IFS=',' read -r -a names <<<"$AGENT_CLI_ALL"
+  for name in "${names[@]}"; do
+    [[ -d "$AGENT_CLI_MANAGER_ROOT/releases/$name" || -L "$AGENT_CLI_MANAGER_ROOT/bin/$name" ]] && printf '%s\n' "$name"
+  done
+  return 0
+}
+
+# 列出已安装版本，* 标记入口当前指向的版本。
+agent_cli_list() {
+  local name current release marker output
+  while IFS= read -r name; do
+    current="$(agent_cli_current_release "$name")"
+    if [[ -n "$current" ]]; then
+      output="$(timeout 15s "$AGENT_CLI_MANAGER_ROOT/bin/$name" --version 2>/dev/null | head -n 1 || true)"
+      printf '%-10s %s\n' "$name" "${output:-unknown version}"
+    else
+      printf '%-10s %s\n' "$name" 'no usable entry'
+    fi
+    while IFS= read -r release; do
+      marker=' '
+      [[ "$release" != "$current" ]] || marker='*'
+      printf '  %s %s\n' "$marker" "${release#"$AGENT_CLI_MANAGER_ROOT/"}"
+    done < <(agent_cli_release_order "$name")
+  done < <(agent_cli_installed_names)
+}
+
+# 校验全部入口：目标存在、可运行且位于 AGENT_CLI_ROOT 内；所选 CLI 必须有入口。
+agent_cli_verify() {
+  local entry name target failed=0 specification
+  for entry in "$AGENT_CLI_MANAGER_ROOT/bin"/*; do
+    [[ -e "$entry" || -L "$entry" ]] || continue
+    name="${entry##*/}"
+    target="$(readlink -f -- "$entry" 2>/dev/null || true)"
+    if [[ -z "$target" || ! -f "$target" || ! -x "$target" ]]; then
+      agent_cli_log "verify: $name entry is broken" >&2; failed=1
+    elif ! common_path_within "$target" "$AGENT_CLI_MANAGER_ROOT"; then
+      agent_cli_log "verify: $name points outside $AGENT_CLI_MANAGER_ROOT ($target)" >&2; failed=1
+    elif ! PATH="${AGENT_CLI_MANAGER_PATH:-$PATH}" timeout 15s "$entry" --version >/dev/null 2>&1; then
+      agent_cli_log "verify: $name --version failed" >&2; failed=1
+    fi
+  done
+  while IFS= read -r specification; do
+    name="${specification%%@*}"
+    [[ -e "$AGENT_CLI_MANAGER_ROOT/bin/$name" || -L "$AGENT_CLI_MANAGER_ROOT/bin/$name" ]] && continue
+    agent_cli_log "verify: $name is selected but not installed" >&2; failed=1
+  done < <(agent_cli_selected_specifications)
+  return "$failed"
+}
+
+# 显式清理：每个 CLI 保留入口指向的版本，再按新旧保留其余版本，总数不超过 keep。
+# 清理不检查进程，消费容器中仍在运行的旧版本会失效，应在空闲时执行。
+agent_cli_prune() {
+  local keep="$1" dry_run="$2" fd name current release kept action=removing
+  shift 2
+  local -a names=("$@")
+  [[ "$keep" =~ ^[1-9][0-9]{0,3}$ ]] || { agent_cli_log 'prune: keep must be a positive integer' >&2; return 1; }
+  [[ -d "$AGENT_CLI_MANAGER_ROOT/releases" ]] || return 0
+  if [[ "$dry_run" == 1 ]]; then action='would remove'; fi
+  exec {fd}>"$AGENT_CLI_MANAGER_ROOT/.update.lock" || return 1
+  if ! flock -n "$fd"; then
+    exec {fd}>&-
+    agent_cli_log 'prune: another update is running' >&2
+    return 1
+  fi
+  if ((${#names[@]} == 0)); then mapfile -t names < <(agent_cli_installed_names); fi
+  for name in "${names[@]}"; do
+    [[ ",$AGENT_CLI_ALL," == *",$name,"* ]] || { agent_cli_log "prune: unsupported CLI $name" >&2; continue; }
+    current="$(agent_cli_current_release "$name")"
+    kept=0
+    [[ -z "$current" ]] || kept=1
+    while IFS= read -r release; do
+      [[ "$release" != "$current" ]] || continue
+      if ((kept < keep)); then kept=$((kept + 1)); continue; fi
+      agent_cli_log "prune: $action ${release#"$AGENT_CLI_MANAGER_ROOT/"}"
+      [[ "$dry_run" == 1 ]] || rm -rf -- "$release"
+    done < <(agent_cli_release_order "$name")
+    # 持锁期间没有安装在进行，残留的暂存目录和旧版目录可以删除，入口仍指向的旧版目录除外。
+    for release in "$AGENT_CLI_MANAGER_ROOT/releases/$name"/.stage.* "$AGENT_CLI_MANAGER_ROOT/releases/$name"-*; do
+      [[ -d "$release" ]] || continue
+      ! common_path_within "$(readlink -f -- "$AGENT_CLI_MANAGER_ROOT/bin/$name" 2>/dev/null || true)" "$release" || continue
+      agent_cli_log "prune: $action ${release#"$AGENT_CLI_MANAGER_ROOT/"}"
+      [[ "$dry_run" == 1 ]] || rm -rf -- "$release"
+    done
+  done
+  exec {fd}>&-
 }

@@ -17,6 +17,11 @@ extra_tools_install_python() {
   extra_tools_try_existing python "$version" && return 0
   timeout 600s "$EXTRA_TOOLS_INTERNAL_UV" python install --no-bin "$version" || return
   interpreter="$("$EXTRA_TOOLS_INTERNAL_UV" python find --managed-python --system --no-project "$version")" || return
+  if [[ "${TOOLS_ROLE:-local}" == manage ]]; then
+    # 只读消费者无法写入 __pycache__，预先编译标准库，避免每次启动重复编译。
+    "$interpreter" -m compileall -q -j 0 -x '/(test|idlelib|tkinter|turtledemo)/' \
+      "$("$interpreter" -c 'import sysconfig; print(sysconfig.get_path("stdlib"))')" >/dev/null 2>&1 || true
+  fi
   extra_tools_adopt_system python "$interpreter" "$version" || return
   EXTRA_TOOLS_INTERNAL_INTERPRETER="$interpreter"
 }

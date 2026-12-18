@@ -3,6 +3,7 @@
 source "${BASH_SOURCE[0]%/*}/extra-tools/paths.sh"
 source "${BASH_SOURCE[0]%/*}/python.sh"
 source "${BASH_SOURCE[0]%/*}/extra-tools/existing.sh"
+source "${BASH_SOURCE[0]%/*}/extra-tools/releases.sh"
 source "${BASH_SOURCE[0]%/*}/extra-tools/go.sh"
 source "${BASH_SOURCE[0]%/*}/extra-tools/dotnet.sh"
 source "${BASH_SOURCE[0]%/*}/extra-tools/python.sh"
@@ -163,6 +164,7 @@ extra_tools_install_archive() (
   [[ "$version" =~ ^[a-zA-Z0-9][a-zA-Z0-9._+-]*$ ]] || return 1
   mkdir -p -- "$directory" || return
   candidate="$(mktemp -d "$directory/$version.XXXXXXXX")" || return
+  common_shared_directory_mode "$candidate" || return
   : >"$candidate/.installing" || return
   archive="$candidate.archive"
   extra_tools_download "$url" "$archive" "$hash" "$algorithm" || return
@@ -207,6 +209,10 @@ extra_tools_publish_commands() {
       done
       for target in "$directory"/*; do
         [[ -f "$target" && -x "$target" ]] || continue
+        if extra_tools_shared_role && ! common_path_within "$(readlink -f -- "$target")" "$EXTRA_TOOLS_INTERNAL_ROOT"; then
+          extra_tools_log "${target##*/}: target is outside $EXTRA_TOOLS_INTERNAL_ROOT; not published"
+          continue
+        fi
         command="${target##*/}"
         [[ "$command" =~ ^[a-zA-Z0-9][a-zA-Z0-9._+-]*$ ]] || continue
         wrapper="$EXTRA_TOOLS_INTERNAL_PROFILE/.commands/$name/$command"
@@ -313,6 +319,14 @@ extra_tools_install() (
   esac
   extra_tools_parse_list "${EXTRA_TOOLS:-}" tools || { extra_tools_log 'Invalid EXTRA_TOOLS list'; return 1; }
   extra_tools_parse_list "${PYTHON_PACKAGES:-}" packages || { extra_tools_log 'Invalid PYTHON_PACKAGES list'; return 1; }
+  case "${TOOLS_ROLE:-local}" in
+    readonly) extra_tools_log 'The readonly role does not install tools'; return 1 ;;
+    manage)
+      if ((${#packages[@]})); then
+        extra_tools_log 'PYTHON_PACKAGES is ignored by the manage role; package environments belong to each container'
+        packages=()
+      fi ;;
+  esac
   if ((${#tools[@]} || ${#packages[@]})) && ! command -v jq >/dev/null; then
     extra_tools_log 'Installation requires jq'
     return 1
@@ -325,6 +339,15 @@ extra_tools_install() (
   exec {lock_fd}>"$EXTRA_TOOLS_INTERNAL_ROOT/.extra-tools.lock" || return
   flock --wait 600 "$lock_fd" || return
   EXTRA_TOOLS_INTERNAL_TEMP="$(mktemp -d "$EXTRA_TOOLS_INTERNAL_ROOT/.install.XXXXXXXX")" || return
+  if extra_tools_shared_role; then
+    # 之前以 local 角色选择的镜像内工具不能继续作为当前版本。
+    for name in go dotnet python rust node bun deno java uv; do
+      if [[ -L "$EXTRA_TOOLS_INTERNAL_PROFILE/$name/current" ]] &&
+        ! extra_tools_release_contained "$EXTRA_TOOLS_INTERNAL_PROFILE/$name/current"; then
+        rm -f -- "$EXTRA_TOOLS_INTERNAL_PROFILE/$name/current" || return
+      fi
+    done
+  fi
   previous_python="$(readlink -f -- "$EXTRA_TOOLS_INTERNAL_PROFILE/python/current" 2>/dev/null || true)"
   export UV_PYTHON_INSTALL_DIR="$EXTRA_TOOLS_INTERNAL_ROOT/python-interpreters"
   export UV_CACHE_DIR="$EXTRA_TOOLS_INTERNAL_ROOT/cache/uv"
@@ -378,14 +401,205 @@ extra_tools_install() (
   extra_tools_publish_commands
 )
 
+# 只读角色：从共享卷选择已安装版本，在本容器生成命令入口；不下载、不加锁、不写共享卷。
+# 未列出 EXTRA_TOOLS 时使用共享卷中全部工具，每个工具选最高版本；频道名同样选最高的已装版本。
+extra_tools_consume() (
+  local EXTRA_TOOLS_INTERNAL_ROOT="$1" EXTRA_TOOLS_INTERNAL_PROFILE EXTRA_TOOLS_INTERNAL_REQUEST
+  local specification name request directory version selected
+  local -a tools=() packages=()
+  local -A requests=()
+  EXTRA_TOOLS_INTERNAL_ROOT="$(realpath -m -- "$EXTRA_TOOLS_INTERNAL_ROOT")" || return
+  EXTRA_TOOLS_INTERNAL_PROFILE="$(extra_tools_profile_directory)" || return
+  EXTRA_TOOLS_INTERNAL_PROFILE="$(realpath -m -- "$EXTRA_TOOLS_INTERNAL_PROFILE")" || return
+  extra_tools_parse_list "${EXTRA_TOOLS:-}" tools || { extra_tools_log 'Invalid EXTRA_TOOLS list'; return 1; }
+  extra_tools_parse_list "${PYTHON_PACKAGES:-}" packages || { extra_tools_log 'Invalid PYTHON_PACKAGES list'; return 1; }
+  if ((${#packages[@]})); then
+    extra_tools_log 'PYTHON_PACKAGES is ignored by the readonly role; use uv projects or uv pip install'
+  fi
+  ! common_path_within "$EXTRA_TOOLS_INTERNAL_PROFILE" "$EXTRA_TOOLS_INTERNAL_ROOT" || {
+    extra_tools_log 'EXTRA_TOOLS_ROOT must not contain the container runtime directory'; return 1;
+  }
+  if [[ ! -d "$EXTRA_TOOLS_INTERNAL_ROOT" ]]; then
+    extra_tools_log "ERROR: shared $EXTRA_TOOLS_INTERNAL_ROOT not found; mount the volume managed by tool-manager"
+  fi
+  mkdir -p -- "$EXTRA_TOOLS_INTERNAL_PROFILE" || return
+  if ((${#tools[@]} == 0)); then
+    for name in go dotnet python rust node bun deno java uv; do
+      if [[ -d "$EXTRA_TOOLS_INTERNAL_ROOT/$name/releases" ]]; then requests[$name]=latest; fi
+    done
+  fi
+  for specification in "${tools[@]}"; do
+    specification="${specification,,}"
+    name="${specification%%@*}"
+    request="${specification#*@}"
+    [[ "$request" != "$specification" ]] || request=latest
+    if ! extra_tools_supported "$name" || [[ ! "$request" =~ ^(latest|stable|lts|sts|[0-9]+(\.[0-9]+){0,2})$ ]]; then
+      extra_tools_log "$specification: unsupported tool/version; skipping"
+      continue
+    fi
+    [[ -n "${requests[$name]+x}" ]] || requests[$name]="$request"
+  done
+  for name in go dotnet python rust node bun deno java uv; do
+    selected=''
+    if [[ -n "${requests[$name]+x}" ]]; then
+      EXTRA_TOOLS_INTERNAL_REQUEST="${requests[$name]}"
+      while IFS=$'\t' read -r version directory; do
+        if extra_tools_probe "$name" "$directory" >/dev/null 2>&1; then selected="$directory"; break; fi
+      done < <(extra_tools_cached_releases "$name")
+      if [[ -z "$selected" ]]; then
+        extra_tools_log "ERROR: $name@${requests[$name]} is not installed in shared $EXTRA_TOOLS_INTERNAL_ROOT; run tool-manager install"
+      fi
+    fi
+    if [[ -n "$selected" ]]; then
+      extra_tools_activate_release "$selected" "$EXTRA_TOOLS_INTERNAL_PROFILE/$name/current" || return
+      extra_tools_log "$name: using shared $version"
+    else
+      extra_tools_unpublish "$name" || return
+    fi
+  done
+  extra_tools_publish_commands
+)
+
 extra_tools_initialize() {
-  extra_tools_enabled || return 0
-  local root profile
+  local root profile role
+  role="$(tools_role)" || return
+  if [[ "$role" != readonly ]]; then extra_tools_enabled || return 0; fi
   root="$(extra_tools_root)" || return
   profile="$(extra_tools_profile_directory)" || return
   profile="$(realpath -m -- "$profile")" || return
   export EXTRA_TOOLS_ROOT="$root"
-  extra_tools_install "$root" || extra_tools_log 'Initialization failed; using available tools'
+  if [[ "$role" == readonly ]]; then
+    extra_tools_consume "$root" || extra_tools_log 'Cannot use shared tools; continuing'
+  else
+    extra_tools_install "$root" || extra_tools_log 'Initialization failed; using available tools'
+  fi
   if [[ -d "$profile/bin" && ":$PATH:" != *":$profile/bin:"* ]]; then export PATH="$profile/bin:$PATH"; fi
   return 0
 }
+
+extra_tools_list() (
+  local EXTRA_TOOLS_INTERNAL_ROOT name version directory state
+  EXTRA_TOOLS_INTERNAL_ROOT="$(realpath -m -- "$1")" || return
+  for name in go dotnet python rust node bun deno java uv; do
+    [[ -d "$EXTRA_TOOLS_INTERNAL_ROOT/$name/releases" ]] || continue
+    printf '%s\n' "$name"
+    while IFS=$'\t' read -r version directory state; do
+      printf '    %-20s %s%s\n' "$version" "${directory#"$EXTRA_TOOLS_INTERNAL_ROOT/"}" "${state:+  [$state]}"
+    done < <(extra_tools_release_records "$name")
+  done
+)
+
+# 校验：已完成的版本都位于共享卷内且可运行；EXTRA_TOOLS 所选工具都有可用版本。
+extra_tools_verify() (
+  local EXTRA_TOOLS_INTERNAL_ROOT EXTRA_TOOLS_INTERNAL_REQUEST failed=0 found name request specification
+  local version directory state
+  local -a tools=()
+  EXTRA_TOOLS_INTERNAL_ROOT="$(realpath -m -- "$1")" || return
+  for name in go dotnet python rust node bun deno java uv; do
+    while IFS=$'\t' read -r version directory state; do
+      case "$state" in
+        installing) continue ;;
+        outside)
+          extra_tools_log "verify: ${directory#"$EXTRA_TOOLS_INTERNAL_ROOT/"} links outside $EXTRA_TOOLS_INTERNAL_ROOT"
+          failed=1; continue ;;
+      esac
+      if ! extra_tools_probe "$name" "$directory" >/dev/null 2>&1; then
+        extra_tools_log "verify: ${directory#"$EXTRA_TOOLS_INTERNAL_ROOT/"} ($version) does not run"
+        failed=1
+      fi
+    done < <(extra_tools_release_records "$name")
+  done
+  extra_tools_parse_list "${EXTRA_TOOLS:-}" tools || { extra_tools_log 'Invalid EXTRA_TOOLS list'; return 1; }
+  for specification in "${tools[@]}"; do
+    specification="${specification,,}"
+    name="${specification%%@*}"
+    request="${specification#*@}"
+    [[ "$request" != "$specification" ]] || request=latest
+    extra_tools_supported "$name" || continue
+    EXTRA_TOOLS_INTERNAL_REQUEST="$request" found=0
+    while IFS=$'\t' read -r version directory; do
+      if extra_tools_release_contained "$directory" && extra_tools_probe "$name" "$directory" >/dev/null 2>&1; then
+        found=1
+        break
+      fi
+    done < <(extra_tools_cached_releases "$name")
+    if ((found == 0)); then
+      extra_tools_log "verify: $specification is selected but has no usable release"
+      failed=1
+    fi
+  done
+  return "$failed"
+)
+
+# 显式清理：每个工具按版本从新到旧保留 keep 个，链接到卷外的版本和中断残留总是清理。
+# 未指定工具时跳过 python：各容器的虚拟环境引用共享解释器，管理端看不到这些引用。
+extra_tools_prune() (
+  local EXTRA_TOOLS_INTERNAL_ROOT="$1" keep="$2" dry_run="$3" lock_fd name version directory state kept
+  local action=removing interpreter interpreters link target
+  shift 3
+  local -a names=("$@") removed=()
+  local -A referenced=()
+  [[ "$keep" =~ ^[1-9][0-9]{0,3}$ ]] || { extra_tools_log 'prune: keep must be a positive integer'; return 1; }
+  EXTRA_TOOLS_INTERNAL_ROOT="$(realpath -m -- "$EXTRA_TOOLS_INTERNAL_ROOT")" || return
+  [[ -d "$EXTRA_TOOLS_INTERNAL_ROOT" ]] || return 0
+  if [[ "$dry_run" == 1 ]]; then action='would remove'; fi
+  exec {lock_fd}>"$EXTRA_TOOLS_INTERNAL_ROOT/.extra-tools.lock" || return
+  flock -n "$lock_fd" || { extra_tools_log 'prune: another installation is running'; return 1; }
+  if ((${#names[@]} == 0)); then
+    names=(go dotnet rust node bun deno java uv)
+    if [[ -d "$EXTRA_TOOLS_INTERNAL_ROOT/python/releases" ]]; then
+      extra_tools_log 'prune: python skipped; name it explicitly after checking container environments'
+    fi
+  fi
+  interpreters="$EXTRA_TOOLS_INTERNAL_ROOT/python-interpreters"
+  for name in "${names[@]}"; do
+    extra_tools_supported "$name" || { extra_tools_log "prune: unsupported tool $name"; continue; }
+    kept=0
+    while IFS=$'\t' read -r version directory state; do
+      if [[ -z "$state" ]] && ((kept < keep)); then kept=$((kept + 1)); continue; fi
+      extra_tools_log "prune: $action ${directory#"$EXTRA_TOOLS_INTERNAL_ROOT/"} ($version${state:+, $state})"
+      [[ "$dry_run" == 1 ]] && continue
+      if [[ "$name" == python ]]; then
+        interpreter="$(readlink -f -- "$directory/bin/python" 2>/dev/null || true)"
+        if [[ "$interpreter" == "$interpreters/"* ]]; then
+          interpreter="${interpreter#"$interpreters/"}"
+          removed+=("$interpreters/${interpreter%%/*}")
+        fi
+      fi
+      rm -rf -- "$directory" || return
+    done < <(extra_tools_release_records "$name")
+  done
+  # 只删除本次清理的版本所用、且不再被剩余版本引用的 uv 解释器。
+  if ((${#removed[@]})); then
+    for directory in "$EXTRA_TOOLS_INTERNAL_ROOT/python/releases/"*; do
+      interpreter="$(readlink -f -- "$directory/bin/python" 2>/dev/null || true)"
+      [[ "$interpreter" == "$interpreters/"* ]] || continue
+      interpreter="${interpreter#"$interpreters/"}"
+      referenced[$interpreters/${interpreter%%/*}]=1
+    done
+    for directory in "${removed[@]}"; do
+      [[ -z "${referenced[$directory]+x}" && -d "$directory" && ! -L "$directory" ]] || continue
+      extra_tools_log "prune: removing ${directory#"$EXTRA_TOOLS_INTERNAL_ROOT/"}"
+      rm -rf -- "$directory" || return
+    done
+    # uv 的次版本链接（如 cpython-3.13-linux-x86_64-gnu）改指同一次版本的最高补丁版本，没有则删除。
+    for link in "$interpreters"/*; do
+      [[ -L "$link" && ! -e "$link" ]] || continue
+      target=''
+      if [[ "${link##*/}" =~ ^([a-z]+-[0-9]+\.[0-9]+)(-.+)$ ]]; then
+        target="$(find "$interpreters" -mindepth 1 -maxdepth 1 -type d \
+          -name "${BASH_REMATCH[1]}.*${BASH_REMATCH[2]}" ! -name '*+*' -printf '%f\n' | sort -V | tail -n 1)"
+      fi
+      if [[ -n "$target" ]]; then
+        extra_tools_activate "$interpreters/$target" "$link" || return
+      else
+        rm -f -- "$link" || return
+      fi
+    done
+  fi
+  for directory in "$EXTRA_TOOLS_INTERNAL_ROOT"/.install.*; do
+    [[ -d "$directory" ]] || continue
+    extra_tools_log "prune: $action ${directory#"$EXTRA_TOOLS_INTERNAL_ROOT/"}"
+    [[ "$dry_run" == 1 ]] || rm -rf -- "$directory" || return
+  done
+)
