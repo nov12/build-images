@@ -26,7 +26,7 @@
 
 镜像默认普通用户的 UID/GID 统一为 `666:666`，Compose 可通过 `user` 指定其他数字 UID/GID。`user.sh` 按实际运行身份准备用户记录，供 SSH、Git 和 Node 查询；它使用 `libnss-wrapper`，不修改系统用户表或挂载目录属主，同一用户的 `docker exec` 也可使用这些记录。接入镜像时需安装该库，并按现有 Dockerfile 设置 NSS 环境变量。
 
-挂载目录需要允许所指定的用户访问；只读根文件系统需要给 `/tmp` 提供可写空间。SSH 服务由 root 启动时创建默认 `666:666` 的登录账户；以数字用户启动时使用公钥登录，系统密码和 sudo 需要 root 初始化。若系统不允许非特权进程监听 22 端口，可设置 `SSH_LISTEN_PORT` 并相应调整端口映射。
+挂载目录需要允许所指定的用户访问；只读根文件系统需要给 `/tmp` 提供可写空间。SSH 服务由 root 启动时创建默认 `666:666` 的登录账户；以数字用户启动时使用公钥登录，系统密码和 sudo 需要 root 初始化。`dev-ssh` 只以数字用户运行，以 root 启动会直接报错。若系统不允许非特权进程监听 22 端口，可设置 `SSH_LISTEN_PORT` 并相应调整端口映射。
 
 ## 三、选择安装内容
 
@@ -53,7 +53,7 @@
 
 Python 包也使用 `TOOLS_INSTALL_MODE`：`skip` / `update` 只安装缺失或不满足要求的包，`overwrite` 重装所选包；不操作系统 Python。
 
-**覆盖只作用于 common 管理的安装，不改系统文件。** 系统已有工具可以复用；新安装进入下方目录。CLI 运行中会推迟替换，安装失败保留可用旧版。`agy` 使用官方安装器和自带更新命令。
+**覆盖只作用于 common 管理的安装，不改系统文件。** 系统已有工具可以复用；新安装进入下方目录。CLI 运行中会推迟替换（`manage` 角色直接原子切换，见第六节），安装失败保留可用旧版。`agy` 使用官方安装器和自带更新命令。
 
 ## 五、检查时间与安装目录
 
@@ -111,6 +111,8 @@ volumes:
 
 各容器使用相同的挂载路径、兼容的 CPU 架构和系统运行库，并确保运行用户可写该卷。复用镜像自带工具时仍可能保留系统路径软链接；其他镜像会检查工具是否可运行，不可用时另行安装。
 
+以上是各容器都可写共享卷的用法。由一个管理端集中安装、其他容器只读使用时，见[共享工具目录](#六共享工具目录tool-manager)。
+
 Agent CLI 的共享目录仍共用命令入口和更新状态；需要不同 CLI 版本时使用各自的 `AGENT_CLI_ROOT`，不要把开发工具的独立版本选择能力等同于 Agent CLI 的行为。
 
 旧版工具目录为 `/opt/extra-tools` 或 `$HOME/.local/share/extra-tools`，CLI 目录为 `/opt/agent-cli`，部分镜像曾使用 `$HOME/.local` 或 `$HOME/.local/share/agent-cli`。迁移时可以保留旧卷并设置相应的 `*_ROOT`，也可以停用旧容器后将安装目录完整复制到新 home 子目录；不要删除尚未迁移的卷。包含绝对路径的 Python 虚拟环境应按原配置重新生成，不能保证搬动后可用。不要同时在同一卷上运行新旧安装器，因为旧版仍会清理版本。旧的工具共享 `bin/` 和 `current` 不再作为新容器的入口，新入口会根据各容器配置重新生成。
@@ -129,9 +131,137 @@ uv 工具环境默认位于 `$UV_ENVIRONMENTS_ROOT/tools`（可用原生 `UV_TOO
 
 跨容器共享虚拟环境仍要求相同的容器内路径和兼容的解释器、架构、系统库，通常还要挂载对应的解释器目录。不要让不同依赖需求同时修改同一项目环境；`uv add/remove/sync` 会修改选中的环境。普通 pip 共享目录的并发手动安装也需要调用方协调。
 
-镜像环境提供默认路径，Bash 登录 shell 会按实际 home 和 `*_ROOT` 重新计算；`dev-go` 的 SSH 配置也传递这些变量。通过 `docker exec` 使用自定义根目录时建议执行 `bash -lc '你的命令'`；直接执行命令不会继承入口进程后来导出的环境变量。
+镜像环境提供默认路径，Bash 登录 shell 会按实际 home 和 `*_ROOT` 重新计算；`dev-go`、`dev-ssh` 的 SSH 配置也传递这些变量。通过 `docker exec` 使用自定义根目录时建议执行 `bash -lc '你的命令'`；直接执行命令不会继承入口进程后来导出的环境变量。
 
-## 六、出站代理
+## 六、共享工具目录（tool-manager）
+
+一台主机运行多个开发容器时，由 `tool-manager` 集中安装一份 Agent CLI 和开发工具，其他容器只读使用，节省磁盘并统一版本。单容器部署不受影响。
+
+### 工具角色
+
+`TOOLS_ROLE` 决定容器如何使用 `AGENT_CLI_ROOT` 和 `EXTRA_TOOLS_ROOT`，同时作用于 Agent CLI 和开发工具。未设置时为 `local`，行为与之前完全一致。
+
+| 角色 | 行为 |
+| --- | --- |
+| `local`（默认） | 容器自行安装、更新和管理，即前几节描述的行为 |
+| `manage` | 集中维护共享目录：不采纳镜像自带的 Go、Python 等工具，只使用和发布真实路径位于共享目录内的版本；CLI 更新不扫描进程、不自动清理旧版本；忽略 `PYTHON_PACKAGES` |
+| `readonly` | 只读使用共享目录：不安装、不下载、不更新、不清理、不加锁，不写入共享目录；启动时从共享目录选择版本，在本容器 `/tmp/extra-tools` 生成命令入口；缺少所需工具时日志给出 `ERROR` 并继续启动 |
+
+`readonly` 角色下：
+
+- `EXTRA_TOOLS` 只用于选择版本：留空或 `none` 使用共享目录中的全部工具，每个工具取最高版本；列出时只使用所列工具，如 `go@1.26,python@3.13`。`lts` 等频道名取最高的已装版本。
+- CLI 入口在共享目录的 `bin/` 中，所有已装 CLI 都在 `PATH` 上；`AGENT_CLIS` 只用于启动检查，`none` 不检查，指定的版本与共享版本不一致时只提示。
+- 忽略 `PYTHON_PACKAGES`、`CLI_INSTALL_MODE`、`TOOLS_INSTALL_MODE` 和更新间隔。项目依赖使用 uv 项目或 `uv pip install`，写入本容器 home。
+- uv 不自动下载缺失的 Python（默认 `UV_PYTHON_DOWNLOADS=manual`），缺失版本由 `tool-manager` 安装；自定义 `UV_PYTHON_INSTALL_DIR` 时不受此限制。
+- 入口在启动时生成，管理端更新工具后，消费容器重启才切换到新版本；CLI 入口共享，新会话立即使用新版本。
+
+### 路径约定
+
+管理端和消费端使用相同的容器内路径。agy 入口、uv 解释器链接等使用绝对路径，路径不同就无法解析。
+
+| 内容 | 容器内路径 | 管理端 | 消费端 |
+| --- | --- | --- | --- |
+| Agent CLI（`AGENT_CLI_ROOT`） | `/opt/shared/agent-cli` | 读写 | `:ro` |
+| 开发工具（`EXTRA_TOOLS_ROOT`） | `/opt/shared/extra-tools` | 读写 | `:ro` |
+| CLI 命令入口 | `$AGENT_CLI_ROOT/bin`，各容器共用 | | |
+| 工具命令入口 | `/tmp/extra-tools/bin`，各容器本地，启动时重建 | | |
+
+`tool-manager` 和 `dev-ssh` 镜像已设置这两个 `*_ROOT`；其他镜像接入时在 Compose 中显式设置，不依赖 `$HOME` 推导。`dev-ssh` 的 sshd `SetEnv` 传递 `PATH`、`TOOLS_ROLE`、两个 `*_ROOT` 和代理变量，SSH 登录后即可使用共享工具；`docker exec` 时使用 `bash -lc '命令'`。
+
+### tool-manager 子命令
+
+`docker compose run --rm tool-manager [子命令]`，执行完即退出：
+
+| 子命令 | 作用 |
+| --- | --- |
+| `update`（默认） | 按 `AGENT_CLIS`、`EXTRA_TOOLS` 检查一轮并安装新版本；`*_INSTALL_MODE=overwrite` 时重装 |
+| `install` | 只安装缺失项，已有合适版本直接复用 |
+| `list` | 列出已装版本，`*` 标记 CLI 入口当前指向的版本 |
+| `verify` | 检查 CLI 入口和各工具版本能运行、真实路径在共享目录内、所选项都已安装；有其他用户不可读的文件时给出警告 |
+| `prune [--keep N] [--dry-run] [名称...]` | 每个 CLI 或工具保留 N 个版本（默认 2，CLI 总是保留入口指向的版本），同时清理链接到共享目录外的版本和中断的安装残留 |
+
+`install` 和 `update` 结束时执行 `verify`，退出码反映校验结果。其他命令原样执行，如 `run --rm tool-manager bash`。
+
+### 版本切换与清理
+
+- CLI 更新时原子切换 `bin/` 入口，旧版本保留在 `releases/` 中，正在运行的会话不受影响。`prune` 看不到其他容器的进程，应在空闲时执行。
+- 开发工具一直保留全部已装版本，直到 `prune`。未指定名称时 `prune` 跳过 python：各容器 home 中的虚拟环境引用共享解释器，管理端看不到这些引用。确认后执行 `prune python`，同时删除不再被引用的 uv 解释器。
+- 管理端以 `umask 022` 写入，目录对其他用户可读，消费端可以使用不同的 UID。
+- 同一共享目录不要再以 `local` 角色写入：`local` 可能采纳镜像内工具，留下指向共享目录外的链接（`verify` 报告，`prune` 清理），还会按进程扫描清理 CLI 旧版本。
+- agy 由官方安装器安装并自带更新命令；只读挂载下它的自更新会失败，统一由管理端 `update` 更新。
+
+### 多容器示例
+
+一台主机（如 mini-dell，UID/GID `1000:1000`）上的目录布局：
+
+```text
+containers/
+├── shared/
+│   ├── agent-cli/     # tool-manager 读写，其他容器只读
+│   ├── extra-tools/
+│   └── codebase/      # 源码，各开发容器读写
+├── tool-manager/compose.yml
+├── dev-ssh/compose.yml
+└── t3code/compose.yml …
+```
+
+先创建共享目录并设置属主：
+
+```bash
+mkdir -p shared/agent-cli shared/extra-tools shared/codebase
+sudo chown 1000:1000 shared/agent-cli shared/extra-tools shared/codebase
+```
+
+管理项目 `tool-manager/compose.yml`，按需运行：
+
+```yaml
+services:
+  tool-manager:
+    image: ghcr.io/nov12/tool-manager:latest
+    restart: "no"
+    user: "1000:1000"
+    environment:
+      AGENT_CLIS: pi,agy
+      EXTRA_TOOLS: uv,go,python
+    volumes:
+      - ../shared/agent-cli:/opt/shared/agent-cli
+      - ../shared/extra-tools:/opt/shared/extra-tools
+```
+
+```bash
+docker compose -f tool-manager/compose.yml run --rm tool-manager        # 安装或更新
+docker compose -f tool-manager/compose.yml run --rm tool-manager list
+```
+
+只读消费项目，以 `dev-ssh/compose.yml` 为例：
+
+```yaml
+services:
+  dev-ssh:
+    image: ghcr.io/nov12/dev-ssh:latest
+    restart: unless-stopped
+    user: "1000:1000"
+    ports:
+      - "2222:22"
+    environment:
+      PUBLIC_KEY: "ssh-ed25519 AAAA... user@laptop"
+      TOOLS_ROLE: readonly
+      AGENT_CLI_ROOT: /opt/shared/agent-cli
+      EXTRA_TOOLS_ROOT: /opt/shared/extra-tools
+      AGENT_CLIS: none
+      EXTRA_TOOLS: none
+    volumes:
+      - ./home:/home/apple
+      - ./config:/config
+      - ./go-data:/go
+      - ../shared/codebase:/workspace
+      - ../shared/agent-cli:/opt/shared/agent-cli:ro
+      - ../shared/extra-tools:/opt/shared/extra-tools:ro
+```
+
+`./home`、`./config`、`./go-data` 需归 `1000:1000` 所有；sshd 要求 home 不能对组或其他用户可写。其他镜像同样包含这些角色，接入方式相同：设置 `TOOLS_ROLE: readonly`、两个 `*_ROOT` 和只读挂载，`AGENT_CLIS`、`EXTRA_TOOLS` 设为 `none`。这些镜像尚未逐一验证共享模式。
+
+## 七、出站代理
 
 宿主机能直连 npm、GitHub、PyPI 和模型 API 时不需要配置代理。需要时在 Compose 中取消注释 `HTTP_PROXY` / `HTTPS_PROXY`，作用范围包括启动安装、Agent CLI 和主服务自身的出站请求。
 
@@ -140,7 +270,7 @@ uv 工具环境默认位于 `$UV_ENVIRONMENTS_ROOT/tools`（可用原生 `UV_TOO
 | 大小写补齐 | 只设置大写或小写一种时，入口补齐另一种（curl 只读小写 `http_proxy`，部分工具只读大写），已有值不覆盖 |
 | 回环直连 | 设置任一代理后，`NO_PROXY` 自动追加 `localhost,127.0.0.1,::1`，健康检查、本机配对和插件回环不经过代理 |
 | Node 服务 | 同时导出 `NODE_USE_ENV_PROXY=1`，让 Node 内置 `fetch` / `http` 使用代理；显式设置该变量时保留原值 |
-| SSH 会话 | `dev-go` 把代理变量写入 sshd `SetEnv`，登录后的 shell 同样生效 |
+| SSH 会话 | `dev-go`、`dev-ssh` 把代理变量写入 sshd `SetEnv`，登录后的 shell 同样生效 |
 
 注意事项：
 
@@ -149,7 +279,7 @@ uv 工具环境默认位于 `$UV_ENVIRONMENTS_ROOT/tools`（可用原生 `UV_TOO
 - 访问同一 Compose 中的其他服务、内网 Git 或私有镜像源时，把对应主机名或服务名加入 `NO_PROXY`。
 - 也可以在宿主机 `~/.docker/config.json` 的 `proxies` 中统一配置，Docker 会为新容器注入同样的变量，入口按上表处理。
 
-## 七、镜像要求
+## 八、镜像要求
 
 - Linux/glibc（x86_64、arm64），Bash 4.3+，coreutils、findutils、awk、util-linux（flock）、libnss-wrapper、curl、CA 证书、tar、gzip、unzip、jq。CLI 另需 Node/npm；开发工具安装不依赖 Node。
 - 必备工具、动态库、编译链接器放 Dockerfile；common 不运行系统包管理器。CLI 更新固定使用镜像自带的 Node/npm，主服务也固定使用镜像自带的运行时，不随可选 Node/Bun 切换。
