@@ -25,6 +25,10 @@ on:
       ssh-check-command:
         type: string
         default: ""
+      # 需要网络、挂载目录或多个容器的端到端检查，命令中可用 CHECK_IMAGE 引用待检查镜像
+      smoke-command:
+        type: string
+        default: ""
       check-startup:
         type: boolean
         default: false
@@ -332,6 +336,14 @@ jobs:
           set -euo pipefail
           test -n "$SSH_CHECK_COMMAND"
           bash -euo pipefail -c "$SSH_CHECK_COMMAND"
+      - name: Run smoke test
+        if: inputs.smoke-command != ''
+        env:
+          CHECK_IMAGE: local/build:check
+          SMOKE_COMMAND: ${{ inputs.smoke-command }}
+        run: |
+          set -euo pipefail
+          bash -euo pipefail -c "$SMOKE_COMMAND"
       - name: Record resolved build and runtime
         if: inputs.record-build
         env:

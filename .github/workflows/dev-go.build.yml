@@ -9,6 +9,7 @@ on:
       - "!dev-go/.env.example"
       - "common/**"
       - ".github/scripts/resolve-toolchains.sh"
+      - ".github/scripts/test-shared-tools.sh"
       - ".github/workflows/dev-go.build.yml"
       - ".github/workflows/docker-release.yml"
   push:
@@ -19,6 +20,7 @@ on:
       - "!dev-go/.env.example"
       - "common/**"
       - ".github/scripts/resolve-toolchains.sh"
+      - ".github/scripts/test-shared-tools.sh"
       - ".github/workflows/dev-go.build.yml"
       - ".github/workflows/docker-release.yml"
   schedule:
@@ -135,6 +137,8 @@ jobs:
         find /usr/local/lib/container-common -type f -name '*.sh' -print0 | xargs -0 -r -n 1 bash -n
         bash -n /usr/local/bin/entrypoint
         AGENT_CLIS=none CLI_UPDATE_INTERVAL=0 /usr/local/lib/container-common/entrypoint.sh sh -ec 'python --version; go version; node --version; npm --version; task --version'
+      # 带系统 Go/Python 的镜像作为管理端时，共享目录不能出现指向镜像内部路径的链接
+      smoke-command: bash .github/scripts/test-shared-tools.sh system-tools
       context: .
       version: ${{ needs.resolve.outputs.version }}
       build-args: |

@@ -42,9 +42,27 @@ extra_tools_system_directory() {
   printf '%s\n' "${binary%/*}"
 }
 
+# 共享卷由多个容器使用时（manage / readonly），只接受真实位于共享卷内的版本。
+extra_tools_shared_role() {
+  [[ "${TOOLS_ROLE:-local}" == manage || "${TOOLS_ROLE:-local}" == readonly ]]
+}
+
+# 版本目录及其 bin/ 中的链接都解析到 EXTRA_TOOLS_ROOT 内；采纳系统工具留下的链接会指向镜像内部路径。
+extra_tools_release_contained() {
+  local directory link target
+  directory="$(readlink -f -- "$1")" || return 1
+  common_path_within "$directory" "$EXTRA_TOOLS_INTERNAL_ROOT" || return 1
+  while IFS= read -r -d '' link; do
+    target="$(readlink -f -- "$link")" || return 1
+    common_path_within "$target" "$EXTRA_TOOLS_INTERNAL_ROOT" || return 1
+  done < <(find "$directory" -maxdepth 2 -type l -print0)
+}
+
 extra_tools_detect_system() {
   local name="$1" command binary directory version required
   local -a commands=("$name")
+  # 镜像自带的工具只存在于本容器，不能发布到共享卷。
+  ! extra_tools_shared_role || return 1
   case "$name" in rust) commands=(rustc) ;; python) commands=(python3 python) ;; esac
   for command in "${commands[@]}"; do
     while IFS= read -r binary; do
@@ -91,6 +109,7 @@ extra_tools_adopt_system() (
   esac
   mkdir -p -- "$EXTRA_TOOLS_INTERNAL_ROOT/$name/releases" || return
   candidate="$(mktemp -d "$EXTRA_TOOLS_INTERNAL_ROOT/$name/releases/system-$version.XXXXXXXX")" || return
+  common_shared_directory_mode "$candidate" || return
   : >"$candidate/.installing" || return
   destination="$candidate"
   case "$name" in dotnet | bun | deno | uv) ;; *) destination+=/bin ;; esac
@@ -113,6 +132,7 @@ extra_tools_cached_releases() {
   for directory in "$EXTRA_TOOLS_INTERNAL_ROOT/$name/releases/"*; do
     [[ -d "$directory" ]] || continue
     [[ ! -e "$directory/.installing" ]] || continue
+    if extra_tools_shared_role && ! extra_tools_release_contained "$directory"; then continue; fi
     if [[ -f "$directory/.version" ]]; then
       read -r version <"$directory/.version" || continue
     else
@@ -131,6 +151,7 @@ extra_tools_try_existing() {
     base=''
     if [[ "$source" == current ]]; then
       directory="$EXTRA_TOOLS_INTERNAL_PROFILE/$name/current"
+      if extra_tools_shared_role && ! extra_tools_release_contained "$directory"; then continue; fi
       binary="$directory/$(extra_tools_relative_binary "$name")"
       version="$EXTRA_TOOLS_INTERNAL_CURRENT_VERSION"
     elif [[ "$source" == system ]]; then

@@ -1,0 +1,107 @@
+name: Build tool-manager
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - "tool-manager/**"
+      - "!tool-manager/compose*.yml"
+      - "!tool-manager/.env.example"
+      - "common/**"
+      - ".github/scripts/resolve-toolchains.sh"
+      - ".github/scripts/test-shared-tools.sh"
+      - ".github/workflows/tool-manager.build.yml"
+      - ".github/workflows/docker-release.yml"
+  push:
+    branches: [main]
+    paths:
+      - "tool-manager/**"
+      - "!tool-manager/compose*.yml"
+      - "!tool-manager/.env.example"
+      - "common/**"
+      - ".github/scripts/resolve-toolchains.sh"
+      - ".github/scripts/test-shared-tools.sh"
+      - ".github/workflows/tool-manager.build.yml"
+      - ".github/workflows/docker-release.yml"
+  schedule:
+    - cron: "53 3 * * *"
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: tool-manager-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  resolve:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    outputs:
+      version: ${{ steps.resolve.outputs.version }}
+      build_key: ${{ steps.resolve.outputs.build_key }}
+      node_version: ${{ steps.toolchains.outputs.node_version }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Resolve current LTS toolchains
+        id: toolchains
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          bash -n .github/scripts/resolve-toolchains.sh
+          bash .github/scripts/resolve-toolchains.sh
+      - name: Check startup script syntax
+        run: |
+          find common -type f -name '*.sh' -print0 | xargs -0 -r -n 1 bash -n
+          bash -n tool-manager/entrypoint.sh
+          docker compose -f tool-manager/compose.sample.yml config --quiet
+      - name: Resolve build version
+        id: resolve
+        env:
+          NODE_VERSION: ${{ steps.toolchains.outputs.node_version }}
+        run: |
+          set -euo pipefail
+          [[ "$NODE_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          build_key="$(bash .github/scripts/build-key.sh tool-manager "$NODE_VERSION")"
+          {
+            echo "version=node-$NODE_VERSION"
+            echo "build_key=$build_key"
+          } >> "$GITHUB_OUTPUT"
+          printf 'Resolved Node %s\n' "$NODE_VERSION"
+
+  release:
+    needs: resolve
+    uses: ./.github/workflows/docker-release.yml
+    with:
+      project: tool-manager
+      check-command: |
+        find /usr/local/lib/container-common -type f -name '*.sh' -print0 | xargs -0 -r -n 1 bash -n
+        bash -n /usr/local/bin/tool-manager
+        tool-manager help >/dev/null
+        node --version
+        npm --version
+        jq --version
+        flock --version
+        git --version
+        # 管理端不内置语言 SDK，工具链只来自共享目录
+        for tool in go python3 uv; do
+          if command -v "$tool"; then exit 1; fi
+        done
+      # 安装到临时共享目录并校验，再由其他 UID 的只读消费者使用
+      smoke-command: bash .github/scripts/test-shared-tools.sh tool-manager
+      context: .
+      version: ${{ needs.resolve.outputs.version }}
+      build-args: |
+        NODE_VERSION=${{ needs.resolve.outputs.node_version }}
+      build-key: ${{ needs.resolve.outputs.build_key }}
+      security-rebuild: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}
+      record-build: true
+      record-command: |
+        node --version
+        npm --version
+        dpkg-query -W
+      publish: ${{ github.event_name != 'pull_request' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}

@@ -3,6 +3,7 @@
 
 示例需要能单独复制使用，所以公共段落直接写在每个文件里；这里防止改了一个漏了其他。
 dev-go 的 home 路径不同，比较前把用户目录统一替换为 /home/node。
+tool-manager 和 dev-ssh 直接挂载共享工具目录、不在启动时安装或定时更新，只要求代理段一致。
 """
 import pathlib
 import re
@@ -11,8 +12,11 @@ import sys
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 SECTIONS = {
     "common environment": ("# Update interval in seconds", '# NO_PROXY: "${NO_PROXY:-localhost,127.0.0.1,::1}"'),
+    "proxy": ("# Outbound proxy (optional)", '# NO_PROXY: "${NO_PROXY:-localhost,127.0.0.1,::1}"'),
     "shared mounts": ("# Shared CLI/tool mounts across containers.", "# - /srv/shared/uvenvs:"),
 }
+SHARED_TOOL_SAMPLES = {"tool-manager/compose.sample.yml", "dev-ssh/compose.sample.yml"}
+EXEMPT = {"common environment": SHARED_TOOL_SAMPLES, "shared mounts": SHARED_TOOL_SAMPLES}
 
 
 def section(text: str, start: str, end: str) -> str | None:
@@ -32,6 +36,8 @@ def main() -> int:
     for name, (start, end) in SECTIONS.items():
         seen: dict[str, list[str]] = {}
         for path in samples:
+            if str(path.relative_to(ROOT)) in EXEMPT.get(name, ()):
+                continue
             text = re.sub(r"/home/\$\{USER_NAME:-[^}]+\}", "/home/node", path.read_text())
             block = section(text, start, end)
             if block is None:

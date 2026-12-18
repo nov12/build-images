@@ -1,3 +1,4 @@
+# Maintenance mode: new deployments should use dev-ssh with tool-manager.
 # SSH starts as root; default login user UID:GID is 666:666.
 
 services:

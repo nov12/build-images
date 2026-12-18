@@ -1,0 +1,72 @@
+# SSH dev machine running as a numeric user; set PUBLIC_KEY, then: ssh -p 2222 apple@host
+# Tools come read-only from the directories maintained by tool-manager (see tool-manager/compose.sample.yml).
+# Named volumes start owned by 666:666; with another PUID, use bind mounts owned by PUID:PGID.
+
+services:
+  dev-ssh:
+    image: ghcr.io/nov12/dev-ssh:latest
+    pull_policy: always
+    container_name: dev-ssh
+    restart: unless-stopped
+
+    # UID:GID; config, home, workspace and /go mounts must be writable.
+    user: "${PUID:-666}:${PGID:-666}"
+
+    # Host SSH port; container port is SSH_LISTEN_PORT (22).
+    ports:
+      - "${SSH_PORT:-2222}:22"
+
+    environment:
+      # SSH login username.
+      USER_NAME: "${USER_NAME:-apple}"
+
+      # Timezone.
+      TZ: "${TZ:-Asia/Singapore}"
+
+      # SSH public key; nonempty replaces authorized_keys.
+      PUBLIC_KEY: "${PUBLIC_KEY:-}"
+
+      # readonly: use the shared directories | local: install into home (also point both *_ROOT into home)
+      TOOLS_ROLE: "${TOOLS_ROLE:-readonly}"
+
+      # Same container paths as tool-manager.
+      AGENT_CLI_ROOT: /opt/shared/agent-cli
+      EXTRA_TOOLS_ROOT: /opt/shared/extra-tools
+
+      # readonly: CLIs to check at startup (none = no check; every shared CLI is on PATH).
+      AGENT_CLIS: "${AGENT_CLIS-none}"
+
+      # readonly: tools to put on PATH, e.g. go@1.26,python; empty = every shared tool, newest version.
+      EXTRA_TOOLS: "${EXTRA_TOOLS-}"
+
+      # Outbound proxy (optional): only when this host can't reach npm, GitHub, PyPI or
+      # model APIs directly. Covers startup installs, Agent CLIs and the app itself.
+      # Use an address reachable from the container (LAN IP or host.docker.internal),
+      # not 127.0.0.1. Prefer HTTP(S)_PROXY: npm and Node ignore ALL_PROXY/SOCKS.
+      # Loopback is always bypassed; add internal hosts or service names to NO_PROXY.
+      # HTTP_PROXY: "${HTTP_PROXY:-}"
+      # HTTPS_PROXY: "${HTTPS_PROXY:-}"
+      # ALL_PROXY: "${ALL_PROXY:-}"
+      # NO_PROXY: "${NO_PROXY:-localhost,127.0.0.1,::1}"
+
+    volumes:
+      # SSH host keys.
+      - dev-ssh-config:/config
+
+      # Login user home: VS Code Server, Antigravity remote, extensions and CLI logins.
+      - dev-ssh-home:/home/${USER_NAME:-apple}
+
+      # Project workspace.
+      - ${WORKSPACE_DIR:-./workspace}:/workspace
+
+      # Go module and build caches (the SDK itself is shared).
+      - go-data:/go
+
+      # Shared tools maintained by tool-manager, read-only.
+      - ${SHARED_DIR:-../shared}/agent-cli:/opt/shared/agent-cli:ro
+      - ${SHARED_DIR:-../shared}/extra-tools:/opt/shared/extra-tools:ro
+
+volumes:
+  dev-ssh-config:
+  dev-ssh-home:
+  go-data:

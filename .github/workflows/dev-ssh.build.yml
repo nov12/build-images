@@ -1,0 +1,163 @@
+name: Build dev-ssh
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - "dev-ssh/**"
+      - "!dev-ssh/compose*.yml"
+      - "!dev-ssh/.env.example"
+      - "common/**"
+      - ".github/scripts/resolve-toolchains.sh"
+      - ".github/scripts/test-shared-tools.sh"
+      - ".github/workflows/dev-ssh.build.yml"
+      - ".github/workflows/docker-release.yml"
+  push:
+    branches: [main]
+    paths:
+      - "dev-ssh/**"
+      - "!dev-ssh/compose*.yml"
+      - "!dev-ssh/.env.example"
+      - "common/**"
+      - ".github/scripts/resolve-toolchains.sh"
+      - ".github/scripts/test-shared-tools.sh"
+      - ".github/workflows/dev-ssh.build.yml"
+      - ".github/workflows/docker-release.yml"
+  schedule:
+    - cron: "53 3 * * *"
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: dev-ssh-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  resolve:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    outputs:
+      version: ${{ steps.resolve.outputs.version }}
+      args: ${{ steps.resolve.outputs.args }}
+      build_key: ${{ steps.resolve.outputs.build_key }}
+      node_version: ${{ steps.toolchains.outputs.node_version }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Resolve current LTS toolchains
+        id: toolchains
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          bash -n .github/scripts/resolve-toolchains.sh
+          bash .github/scripts/resolve-toolchains.sh
+      - name: Check startup script syntax
+        run: |
+          find common -type f -name '*.sh' -print0 | xargs -0 -r -n 1 bash -n
+          bash -n dev-ssh/entrypoint.sh
+          docker compose -f dev-ssh/compose.sample.yml config --quiet
+      - name: Resolve stable toolchain versions
+        id: resolve
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NODE_VERSION: ${{ steps.toolchains.outputs.node_version }}
+        run: |
+          set -euo pipefail
+          task_version="$(gh api repos/go-task/task/releases/latest --jq .tag_name)"
+          for version in "$NODE_VERSION" "${task_version#v}"; do
+            [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          done
+          build_key="$(bash .github/scripts/build-key.sh dev-ssh "$NODE_VERSION" "$task_version")"
+          {
+            echo 'args<<BUILD_ARGS'
+            echo "TASK_VERSION=$task_version"
+            echo 'BUILD_ARGS'
+            echo "version=node-$NODE_VERSION"
+            echo "build_key=$build_key"
+          } >> "$GITHUB_OUTPUT"
+          printf 'Resolved Node %s, Task %s\n' "$NODE_VERSION" "$task_version"
+
+  release:
+    needs: resolve
+    uses: ./.github/workflows/docker-release.yml
+    with:
+      project: dev-ssh
+      check-numeric-user: true
+      numeric-user-mounts: |
+        /home/apple
+      check-ssh-server: true
+      # 没有共享目录时也能启动并登录；root 运行被拒绝
+      ssh-check-command: |
+        container=''
+        key="$RUNNER_TEMP/container-ssh-check"
+        trap '[[ -z "$container" ]] || { docker logs "$container"; docker rm -f "$container"; }; rm -f "$key" "$key.pub"' EXIT
+        ssh-keygen -q -t ed25519 -N "" -f "$key"
+        public_key="$(cat "$key.pub")"
+        if docker run --rm --network none --user 0:0 "$CHECK_IMAGE" true; then
+          echo 'dev-ssh must refuse to run as root' >&2
+          exit 1
+        fi
+        for run_as in 666:666 12345:23456; do
+          uid="${run_as%:*}" gid="${run_as#*:}"
+          container="$(docker run -d --network none --user "$run_as" \
+            --tmpfs "/home/apple:uid=$uid,gid=$gid,mode=700" \
+            --tmpfs "/config:uid=$uid,gid=$gid,mode=700" \
+            -e PUBLIC_KEY="$public_key" -e SSH_LISTEN_PORT=22222 "$CHECK_IMAGE")"
+          docker exec -i "$container" sh -c 'umask 077; cat > /tmp/client-key' < "$key"
+          login_user="$(timeout 30s docker exec "$container" bash -ec '
+            until (echo >/dev/tcp/127.0.0.1/22222) 2>/dev/null; do sleep 0.1; done
+            ssh -F /dev/null -p 22222 -i /tmp/client-key \
+              -o BatchMode=yes -o ConnectTimeout=5 \
+              -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
+              apple@127.0.0.1 '\''
+                getent passwd "$(id -u)" >/dev/null
+                ssh -G -F /dev/null example.invalid >/dev/null
+                task --version >/dev/null
+                printf "%s:%s\n" "$(id -u)" "$(id -g)"
+              '\''
+          ')"
+          test "$login_user" = "$run_as"
+          docker rm -f "$container" >/dev/null
+          container=''
+        done
+      # 以 manage 角色准备共享目录，再以只读角色 SSH 登录：PATH 含共享入口，go 等命令可用且共享目录不被写入
+      smoke-command: bash .github/scripts/test-shared-tools.sh dev-ssh
+      check-command: |
+        find /usr/local/lib/container-common -type f -name '*.sh' -print0 | xargs -0 -r -n 1 bash -n
+        bash -n /usr/local/bin/entrypoint
+        node --version
+        npm --version
+        task --version
+        git --version
+        git lfs version
+        rg --version
+        fd --version
+        make --version
+        gcc --version
+        pkg-config --version
+        # 检查跳过入口，没有用户记录时 ssh 客户端会拒绝运行；SSH 登录由下方检查覆盖
+        test -x /usr/bin/ssh
+        test -x /usr/sbin/sshd
+        # Go、Python、uv 只来自共享目录
+        for tool in go python3 uv; do
+          if command -v "$tool"; then exit 1; fi
+        done
+      context: .
+      version: ${{ needs.resolve.outputs.version }}
+      build-args: |
+        NODE_VERSION=${{ needs.resolve.outputs.node_version }}
+        ${{ needs.resolve.outputs.args }}
+      build-key: ${{ needs.resolve.outputs.build_key }}
+      security-rebuild: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}
+      record-build: true
+      record-command: |
+        node --version
+        npm --version
+        task --version
+        find /usr/local/share/build-images -type f -print -exec cat {} \;
+        dpkg-query -W
+      publish: ${{ github.event_name != 'pull_request' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}

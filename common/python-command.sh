@@ -6,6 +6,10 @@ source "${BASH_SOURCE[0]%/*}/python.sh"
 kind="$1" binary="$2"
 shift 2
 common_python_environment
+# 只读共享卷无法自动下载解释器；缺失版本由 tool-manager 安装，显式指定其他目录时仍可手动安装。
+if [[ "${TOOLS_ROLE:-local}" == readonly && -z "${UV_PYTHON_INSTALL_DIR:-}" ]]; then
+  export UV_PYTHON_DOWNLOADS="${UV_PYTHON_DOWNLOADS:-manual}"
+fi
 export UV_PYTHON_INSTALL_DIR="${UV_PYTHON_INSTALL_DIR:-$(extra_tools_root)/python-interpreters}"
 export UV_TOOL_DIR="${UV_TOOL_DIR:-$UV_ENVIRONMENTS_ROOT/tools}"
 
