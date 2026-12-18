@@ -99,6 +99,22 @@ extra_tools_github_release() {
   esac
 }
 
+# 网页的 latest 跳转不受 GitHub API 匿名限流影响，CI 和共享出口 IP 下更可靠。
+extra_tools_github_latest_tag() {
+  local location tag
+  if ! location="$(curl -fsSI --proto '=https' --retry 2 --retry-all-errors --connect-timeout 15 --max-time 45 \
+    -o /dev/null -w '%{redirect_url}' -- "https://github.com/$1/releases/latest" 2>&1)"; then
+    extra_tools_log "latest release lookup failed ($1): ${location##*$'\n'}"
+    return 1
+  fi
+  tag="${location##*/releases/tag/}"
+  [[ "$location" == "https://github.com/$1/releases/tag/"* && -n "$tag" && "$tag" != */* ]] || {
+    extra_tools_log "latest release lookup failed ($1)"
+    return 1
+  }
+  printf '%s\n' "$tag"
+}
+
 extra_tools_activate() {
   local target="$1" link="$2" temporary
   temporary="${link}.tmp.${BASHPID}"
