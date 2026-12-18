@@ -1,0 +1,41 @@
+# Runs on demand and exits: docker compose run --rm tool-manager [update|install|list|verify|prune]
+# Create the shared directories first, owned by PUID:PGID:
+#   mkdir -p ../shared/agent-cli ../shared/extra-tools && sudo chown 666:666 ../shared/agent-cli ../shared/extra-tools
+
+services:
+  tool-manager:
+    image: ghcr.io/nov12/tool-manager:latest
+    pull_policy: always
+    restart: "no"
+
+    # UID:GID that owns the shared directories; consumers may read them with any UID.
+    user: "${PUID:-666}:${PGID:-666}"
+
+    environment:
+      # codex,claude,opencode,gemini,qwen,kimi,copilot,pi,cline,amp,agy | all | none (name@version except agy)
+      AGENT_CLIS: "${AGENT_CLIS-codex,claude,opencode}"
+
+      # skip | update | overwrite
+      CLI_INSTALL_MODE: "${CLI_INSTALL_MODE:-update}"
+
+      # go,dotnet,python,uv,rust,node,bun,deno,java | none (supports name@version)
+      EXTRA_TOOLS: "${EXTRA_TOOLS-uv,go,python}"
+
+      # skip | update | overwrite
+      TOOLS_INSTALL_MODE: "${TOOLS_INSTALL_MODE:-update}"
+
+      # Outbound proxy (optional): only when this host can't reach npm, GitHub, PyPI or
+      # model APIs directly. Covers startup installs, Agent CLIs and the app itself.
+      # Use an address reachable from the container (LAN IP or host.docker.internal),
+      # not 127.0.0.1. Prefer HTTP(S)_PROXY: npm and Node ignore ALL_PROXY/SOCKS.
+      # Loopback is always bypassed; add internal hosts or service names to NO_PROXY.
+      # HTTP_PROXY: "${HTTP_PROXY:-}"
+      # HTTPS_PROXY: "${HTTPS_PROXY:-}"
+      # ALL_PROXY: "${ALL_PROXY:-}"
+      # NO_PROXY: "${NO_PROXY:-localhost,127.0.0.1,::1}"
+
+    volumes:
+      # Shared stores: read-write here, read-only in consumers. Container paths must
+      # match on both sides because command entries use absolute paths.
+      - ${SHARED_DIR:-../shared}/agent-cli:/opt/shared/agent-cli
+      - ${SHARED_DIR:-../shared}/extra-tools:/opt/shared/extra-tools

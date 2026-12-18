@@ -48,8 +48,11 @@ jobs:
           for script in */entrypoint.sh; do
             shellcheck -a -x -P SCRIPTDIR -P common "$script"
           done
+          shellcheck -a -x .github/scripts/test-shared-tools.sh .github/scripts/test-tool-roles.sh
       - name: Check proxy normalization
         run: bash .github/scripts/test-proxy.sh
+      - name: Check shared tool roles
+        run: bash .github/scripts/test-tool-roles.sh
       # 示例不参与镜像构建，在此统一校验语法和公共配置段。
       - name: Check Compose samples
         env:
