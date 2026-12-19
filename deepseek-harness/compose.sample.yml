@@ -38,7 +38,7 @@ services:
       # FEEDBACK_ONLY | DISABLED
       # DSH_TELEMETRY_MODE: "${DSH_TELEMETRY_MODE:-FEEDBACK_ONLY}"
 
-      # codex,claude,opencode,gemini,qwen,kimi,copilot,pi,cline,amp,agy | all | none (name@version except agy)
+      # codex,claude,opencode,gemini,qwen,kimi,copilot,pi,cline,amp,agy,grok,cursor-agent,omp,dsh,droid,codebuddy,crush,goose | all | none (name@version; agy: latest only; grok, cursor-agent, omp, goose: full versions only)
       AGENT_CLIS: "${AGENT_CLIS-none}"
 
       # Update interval in seconds; 0 = startup only.

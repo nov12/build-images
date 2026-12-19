@@ -72,7 +72,7 @@ services:
       # Path-style S3 URLs: true | false
       # PAPERCLIP_STORAGE_S3_FORCE_PATH_STYLE: "${PAPERCLIP_STORAGE_S3_FORCE_PATH_STYLE:-false}"
 
-      # codex,claude,opencode,gemini,qwen,kimi,copilot,pi,cline,amp,agy | all | none (name@version except agy)
+      # codex,claude,opencode,gemini,qwen,kimi,copilot,pi,cline,amp,agy,grok,cursor-agent,omp,dsh,droid,codebuddy,crush,goose | all | none (name@version; agy: latest only; grok, cursor-agent, omp, goose: full versions only)
       AGENT_CLIS: "${AGENT_CLIS-codex,claude,opencode,pi,kimi}"
 
       # Update interval in seconds; 0 = startup only.

@@ -31,7 +31,7 @@ services:
       # Passwordless sudo: true | false
       SUDO_ACCESS: "${SUDO_ACCESS:-false}"
 
-      # codex,claude,opencode,gemini,qwen,kimi,copilot,pi,cline,amp,agy | all | none (name@version except agy)
+      # codex,claude,opencode,gemini,qwen,kimi,copilot,pi,cline,amp,agy,grok,cursor-agent,omp,dsh,droid,codebuddy,crush,goose | all | none (name@version; agy: latest only; grok, cursor-agent, omp, goose: full versions only)
       AGENT_CLIS: "${AGENT_CLIS-codex,claude,opencode}"
 
       # Update interval in seconds; 0 = startup only.
