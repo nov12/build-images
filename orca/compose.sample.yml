@@ -29,7 +29,7 @@ services:
       # ORCA_AZURE_DEVOPS_USERNAME: "${ORCA_AZURE_DEVOPS_USERNAME:-}"
       # ORCA_AZURE_DEVOPS_PAT: "${ORCA_AZURE_DEVOPS_PAT:-}"
 
-      # codex,claude,opencode,gemini,qwen,kimi,copilot,pi,cline,amp,agy | all | none (name@version except agy)
+      # codex,claude,opencode,gemini,qwen,kimi,copilot,pi,cline,amp,agy,grok,cursor-agent,omp,dsh,droid,codebuddy,crush,goose | all | none (name@version; agy: latest only; grok, cursor-agent, omp, goose: full versions only)
       AGENT_CLIS: "${AGENT_CLIS-codex,claude,opencode,pi,kimi}"
 
       # Update interval in seconds; 0 = startup only.

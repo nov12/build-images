@@ -36,7 +36,7 @@
 | `EXTRA_TOOLS` | 空 | 如 `go@1.26,rust,node@24,python@3.13`；空值或 `none` 不安装新工具 |
 | `PYTHON_PACKAGES` | 空 | 如 `requests,ruff`；自动启用 Python，在独立虚拟环境安装 |
 
-- CLI：`codex`、`claude`、`opencode`、`gemini`、`qwen`、`kimi`、`copilot`、`pi`、`cline`、`amp`、`agy`（Antigravity）；`all` 包含全部十一项，`agy` 目前不支持指定版本。
+- CLI：`codex`、`claude`、`opencode`、`gemini`、`qwen`、`kimi`、`copilot`、`pi`、`cline`、`amp`、`agy`（Antigravity）、`grok`（Grok Build，xAI 官方 CLI）、`cursor-agent`（Cursor Agent CLI，Cursor 更名 Grok Build 后仍单独发布）、`omp`（oh-my-pi）、`dsh`（DeepSeek Harness CLI）、`droid`（Factory）、`codebuddy`（腾讯 CodeBuddy Code）、`crush`（Charm）、`goose`；`all` 包含全部十九项，体积较大（Cursor Agent CLI 解压后约 500 MB，omp、grok 各约 200–330 MB），建议按需列出。`agy` 目前不支持指定版本；`grok`、`cursor-agent`、`omp`、`goose` 只支持完整版本（如 `goose@1.64.0`、`cursor-agent@2026.12.15-99da7c2`），不支持主/次版本范围。
 - 开发工具：`go`、`dotnet`、`python`、`uv`、`rust`、`node`（npm/npx）、`bun`（bunx）、`deno`、`java`（Temurin JDK）。Node、.NET、Java 默认 LTS，其余默认稳定版。
 - CLI 和开发工具统一使用 `名称@版本`：完整版本固定不追新版，主版本或次版本选择该范围内的最新稳定版；未指定则按默认频道。重复名称只处理第一项。
 - Python 包的范围若含逗号，保留内层引号，例如 `PYTHON_PACKAGES='"requests>=2,<3",ruff'`。未启用的已有缓存不会被卸载。
@@ -53,7 +53,7 @@
 
 Python 包也使用 `TOOLS_INSTALL_MODE`：`skip` / `update` 只安装缺失或不满足要求的包，`overwrite` 重装所选包；不操作系统 Python。
 
-**覆盖只作用于 common 管理的安装，不改系统文件。** 系统已有工具可以复用；新安装进入下方目录。CLI 运行中会推迟替换（`manage` 角色直接原子切换，见第六节），安装失败保留可用旧版。`agy` 使用官方安装器和自带更新命令。
+**覆盖只作用于 common 管理的安装，不改系统文件。** 系统已有工具可以复用；新安装进入下方目录。CLI 运行中会推迟替换（`manage` 角色直接原子切换，见第六节），安装失败保留可用旧版。`agy` 使用官方安装器和自带更新命令；`grok`、`cursor-agent`、`omp`、`goose` 直接下载官方发布包（Grok 取自 `x.ai/cli` 的 stable 频道，Cursor 下载地址取自 `cursor.com/install`，omp 和 Goose 取自 GitHub 发布页，omp 按发布方的 SHA256SUMS 校验），与 npm CLI 一样按版本目录安装和原子切换。omp 的 npm 包需要 Bun 运行，因此改用独立程序。`goose`、`grok`、`dsh` 与常见工具重名（pressly/goose、正则工具 grok、Debian 的 Dancer's shell），只复用 `AGENT_CLI_ROOT` 内的安装，不采纳系统中的同名命令。
 
 ## 五、检查时间与安装目录
 
@@ -66,7 +66,7 @@ Python 包也使用 `TOOLS_INSTALL_MODE`：`skip` / `update` 只安装缺失或�
 | `PYTHON_PACKAGES_ROOT` | `$HOME/pythonlib` | 普通 pip 和 `uv pip install` 的共享包目录 |
 | `UV_ENVIRONMENTS_ROOT` | `$HOME/uvenvs` | uv 项目、工具及 `PYTHON_PACKAGES` 的隔离环境存储根目录 |
 
-常规 CLI 沿用 npm 安装，Go/.NET 等沿用官方发布包，Python 沿用 uv；不引入其他版本管理器。两类安装各用自己的锁和状态，不清理应用缓存。
+常规 CLI 沿用 npm 安装（`agy`、`grok`、`cursor-agent`、`omp`、`goose` 使用官方安装器或发布包），Go/.NET 等沿用官方发布包，Python 沿用 uv；不引入其他版本管理器。两类安装各用自己的锁和状态，不清理应用缓存。
 
 四个目录均需当前用户可写。默认路径根据实际 `$HOME` 生成：多数镜像为 `/home/node`，`dev-go` 则使用登录用户的 home。不要在 Compose 中直接写 `$HOME/xxx`，因为 Compose 会使用宿主机的环境变量展开；需要自定义时填写明确的容器内路径。
 
