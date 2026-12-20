@@ -36,6 +36,11 @@ RUN /opt/venv/bin/python -m pip install --no-cache-dir --no-compile --only-binar
     && /opt/venv/bin/python -m pip freeze > /opt/venv/requirements.freeze.txt \
     && /opt/venv/bin/python -m pip uninstall -y pip
 
+# 预装与 DuckDB 版本匹配的 httpfs 扩展，关闭自动安装后加载以校验，-B 避免向虚拟环境写入字节码
+RUN mkdir -p /opt/duckdb-extensions \
+    && /opt/venv/bin/python -B -c "import duckdb; c=duckdb.connect(':memory:'); c.execute(\"SET extension_directory='/opt/duckdb-extensions'\"); c.execute('INSTALL httpfs'); c.execute('SET autoinstall_known_extensions=false'); c.execute('LOAD httpfs'); c.close()" \
+    && chmod -R a+rX /opt/duckdb-extensions
+
 # GPU 研究依赖，在研究依赖基础上增加 CuPy 及 CUDA 用户态运行库，宿主机驱动由容器运行时挂载
 FROM deps-base AS research-cuda-deps
 
@@ -44,6 +49,11 @@ RUN /opt/venv/bin/python -m pip install --no-cache-dir --no-compile --only-binar
     && /opt/venv/bin/python -m pip check \
     && /opt/venv/bin/python -m pip freeze > /opt/venv/requirements.freeze.txt \
     && /opt/venv/bin/python -m pip uninstall -y pip
+
+# 预装与 DuckDB 版本匹配的 httpfs 扩展，关闭自动安装后加载以校验，-B 避免向虚拟环境写入字节码
+RUN mkdir -p /opt/duckdb-extensions \
+    && /opt/venv/bin/python -B -c "import duckdb; c=duckdb.connect(':memory:'); c.execute(\"SET extension_directory='/opt/duckdb-extensions'\"); c.execute('INSTALL httpfs'); c.execute('SET autoinstall_known_extensions=false'); c.execute('LOAD httpfs'); c.close()" \
+    && chmod -R a+rX /opt/duckdb-extensions
 
 # 公共运行环境，仅包含 Python 和系统运行库
 FROM python:${PYTHON_VERSION}-slim-trixie AS runtime
@@ -97,6 +107,9 @@ ARG RESEARCH_PORT=8765
 ENV RESEARCH_PORT="${RESEARCH_PORT}"
 EXPOSE ${RESEARCH_PORT}/tcp
 
+# 预装 DuckDB 扩展目录，只读，由研究代码设置为 extension_directory
+ENV STRATFORGE_DUCKDB_EXTENSION_DIR="/opt/duckdb-extensions"
+
 WORKDIR /research
 
 # 源码建议只读挂载，研究数据和任务状态目录需允许运行用户写入
@@ -109,8 +122,9 @@ CMD ["--help"]
 # 研究运行镜像
 FROM research-runtime AS research
 
-# 仅复制研究依赖
+# 仅复制研究依赖及预装 DuckDB 扩展
 COPY --from=research-deps /opt/venv /opt/venv
+COPY --from=research-deps /opt/duckdb-extensions /opt/duckdb-extensions
 
 # GPU 研究运行镜像，需宿主机安装 NVIDIA 驱动和 Container Toolkit，并以 --gpus 启动
 FROM research-runtime AS research-cuda
@@ -118,5 +132,6 @@ FROM research-runtime AS research-cuda
 # 未设置时 Container Toolkit 只挂载 utility，缺少 libcuda 会导致 CuPy 无法使用 GPU
 ENV NVIDIA_DRIVER_CAPABILITIES="compute,utility"
 
-# 仅复制 GPU 研究依赖
+# 仅复制 GPU 研究依赖及预装 DuckDB 扩展
 COPY --from=research-cuda-deps /opt/venv /opt/venv
+COPY --from=research-cuda-deps /opt/duckdb-extensions /opt/duckdb-extensions

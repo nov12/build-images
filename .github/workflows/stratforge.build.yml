@@ -59,7 +59,12 @@ jobs:
     uses: ./.github/workflows/docker-release.yml
     with:
       project: stratforge
-      check-command: python -c 'import numpy, talib'
+      # 研究镜像以运行用户在断网且关闭自动安装时加载预装 httpfs，实盘镜像未设置扩展目录时跳过
+      check-command: |
+        python -c 'import numpy, talib'
+        if [ -n "${STRATFORGE_DUCKDB_EXTENSION_DIR:-}" ]; then
+          python -c "import duckdb, os; c = duckdb.connect(config={'extension_directory': os.environ['STRATFORGE_DUCKDB_EXTENSION_DIR'], 'autoinstall_known_extensions': False}); c.execute('LOAD httpfs'); c.close()"
+        fi
       version: ${{ needs.resolve.outputs.version }}
       roles: '["live", "research", "research-cuda"]'
       images: '{"research-cuda": "research:cuda"}'
