@@ -8,10 +8,10 @@ AI Coding Agent 和开发环境的容器镜像。CI 每天跟进上游稳定版�
 | --- | --- | --- | --- | --- |
 | [`t3code`](t3code/compose.sample.yml) | [pingdotgg/t3code](https://github.com/pingdotgg/t3code) | Web 版 Agent 工作台 | `127.0.0.1:3773` | `docker compose exec t3code t3 pair` |
 | [`paseo`](paseo/compose.sample.yml) | [getpaseo/paseo](https://github.com/getpaseo/paseo) | Agent 守护进程 + Web UI | `127.0.0.1:6767` | 使用 `PASEO_PASSWORD` 登录 |
-| [`aionui`](aionui/compose.sample.yml) | [iOfficeAI/AionUi](https://github.com/iOfficeAI/AionUi) | 多 Agent Web UI | `127.0.0.1:25808` | `docker compose logs aionui` 查看初始账号 |
 | [`paperclip`](paperclip/compose.sample.yml) | [paperclipai/paperclip](https://github.com/paperclipai/paperclip) | Agent 团队编排 | `127.0.0.1:3100` | 参照 [`.env.example`](paperclip/.env.example) 设置必填密钥 |
 | [`deepseek-harness`](deepseek-harness/compose.sample.yml) | [deepseek-ai/deepseek-harness](https://github.com/deepseek-ai/deepseek-harness) | DeepSeek Agent Web 端 | `127.0.0.1:3080` | `docker compose logs deepseek-harness` 查看登录链接 |
 | [`orca`](orca/compose.sample.yml) | [stablyai/orca](https://github.com/stablyai/orca) | Orca 客户端的远程运行时（非 Web UI） | `127.0.0.1:6768` | `docker compose logs orca` 复制 `orca://pair` 链接 |
+| [`aionui`](aionui/compose.sample.yml) | [iOfficeAI/AionUi](https://github.com/iOfficeAI/AionUi) | 多 Agent Web UI，维护模式（上游自 v2.2.2 起未再发版），新部署推荐 `t3code` 或 `paseo` | `127.0.0.1:25808` | `docker compose logs aionui` 查看初始账号 |
 | [`dev-ssh`](dev-ssh/compose.sample.yml) | — | SSH 开发机（Node、Task 和基础开发工具），Go、Python 等只读使用共享工具目录 | `2222` | 设置 `PUBLIC_KEY` 后 `ssh -p 2222 apple@主机` |
 | [`tool-manager`](tool-manager/compose.sample.yml) | — | 集中安装、更新、校验和清理共享的 Agent CLI 与开发工具，执行完即退出 | — | `docker compose run --rm tool-manager` |
 | [`dev-go`](dev-go/compose.sample.yml) | — | SSH 开发机（Go、Python、Node、Task），维护模式，新部署推荐 `dev-ssh` + `tool-manager` | `2222` | 设置 `PUBLIC_KEY` 后 `ssh -p 2222 apple@主机` |

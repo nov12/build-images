@@ -1,3 +1,4 @@
+# Maintenance mode: upstream AionUi has stopped releasing; new deployments should use t3code or paseo.
 # Initial credentials: docker compose logs aionui
 
 services:
