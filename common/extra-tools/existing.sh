@@ -140,8 +140,9 @@ extra_tools_cached_releases() {
       version="$(extra_tools_version "$name" "$directory/$(extra_tools_relative_binary "$name")")" || continue
     fi
     extra_tools_version_matches "$version" "$EXTRA_TOOLS_INTERNAL_REQUEST" || continue
-    printf '%s\t%s\n' "$version" "$directory"
-  done | sort -t $'\t' -k1,1Vr
+    # 同一版本安装过多次（overwrite）时最近安装的在前，与清理、轨道的顺序一致。
+    printf '%s\t%s\t%s\n' "$version" "$(stat -c %Y -- "$directory")" "$directory"
+  done | sort -t $'\t' -k1,1Vr -k2,2nr | cut -f1,3
 }
 
 extra_tools_try_existing() {

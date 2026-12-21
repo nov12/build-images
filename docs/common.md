@@ -145,7 +145,7 @@ uv 工具环境默认位于 `$UV_ENVIRONMENTS_ROOT/tools`（可用原生 `UV_TOO
 | --- | --- |
 | `local`（默认） | 容器自行安装、更新和管理，即前几节描述的行为 |
 | `manage` | 集中维护共享目录：不采纳镜像自带的 Go、Python 等工具，只使用和发布真实路径位于共享目录内的版本；CLI 更新不扫描进程、不自动清理旧版本；忽略 `PYTHON_PACKAGES` |
-| `readonly` | 只读使用共享目录：不安装、不下载、不更新、不清理、不加锁，不写入共享目录；启动时从共享目录选择版本，在本容器 `/tmp/extra-tools` 生成命令入口；缺少所需工具时日志给出 `ERROR` 并继续启动 |
+| `readonly` | 只读使用共享目录：不安装、不下载、不更新、不清理、不加锁，不写入共享目录；启动时从共享目录选择版本，在本容器 `/tmp/extra-tools` 生成命令入口，此后跟随管理端的更新自动切换（见[版本自动切换](#版本自动切换)）；所需工具尚未安装时日志给出 `WARNING` 并继续启动，管理端装好后命令即可使用 |
 
 `readonly` 角色下：
 
@@ -153,7 +153,7 @@ uv 工具环境默认位于 `$UV_ENVIRONMENTS_ROOT/tools`（可用原生 `UV_TOO
 - CLI 入口在共享目录的 `bin/` 中，所有已装 CLI 都在 `PATH` 上；`AGENT_CLIS` 只用于启动检查，`none` 不检查，指定的版本与共享版本不一致时只提示。
 - 忽略 `PYTHON_PACKAGES`、`CLI_INSTALL_MODE`、`TOOLS_INSTALL_MODE` 和更新间隔。项目依赖使用 uv 项目或 `uv pip install`，写入本容器 home。
 - uv 不自动下载缺失的 Python（默认 `UV_PYTHON_DOWNLOADS=manual`），缺失版本由 `tool-manager` 安装；自定义 `UV_PYTHON_INSTALL_DIR` 时不受此限制。
-- 入口在启动时生成，管理端更新工具后，消费容器重启才切换到新版本；CLI 入口共享，新会话立即使用新版本。
+- 管理端更新后，新执行的命令直接使用新版本，不需要重启消费容器；跨主版本（Python 为跨次版本）的升级等容器重启再切换。CLI 入口共享，新会话立即使用新版本。
 
 ### 路径约定
 
@@ -170,25 +170,41 @@ uv 工具环境默认位于 `$UV_ENVIRONMENTS_ROOT/tools`（可用原生 `UV_TOO
 
 ### tool-manager 子命令
 
-`docker compose run --rm tool-manager [子命令]`，执行完即退出：
+`docker compose up -d` 以默认的 `daemon` 常驻：启动时更新一轮，之后每隔 `UPDATE_INTERVAL` 秒（默认 `86400`，必须为正整数）再更新一轮；某一轮失败只记录日志，下一轮照常进行。其他子命令通过 `docker compose run --rm tool-manager [子命令]` 执行，完成即退出，可以与常驻实例同时运行（安装和更新有共享锁）：
 
 | 子命令 | 作用 |
 | --- | --- |
-| `update`（默认） | 按 `AGENT_CLIS`、`EXTRA_TOOLS` 检查一轮并安装新版本；`*_INSTALL_MODE=overwrite` 时重装 |
+| `daemon`（默认） | 常驻，立即执行一轮 `update`，之后按 `UPDATE_INTERVAL` 周期执行 |
+| `update` | 按 `AGENT_CLIS`、`EXTRA_TOOLS` 检查一轮并安装新版本；`*_INSTALL_MODE=overwrite` 时重装 |
 | `install` | 只安装缺失项，已有合适版本直接复用 |
-| `list` | 列出已装版本，`*` 标记 CLI 入口当前指向的版本 |
+| `list` | 列出已装版本，`*` 标记 CLI 入口当前指向的版本，`<- tracks:` 标出指向各开发工具版本的轨道 |
 | `verify` | 检查 CLI 入口和各工具版本能运行、真实路径在共享目录内、所选项都已安装；有其他用户不可读的文件时给出警告 |
 | `prune [--keep N] [--dry-run] [名称...]` | 每个 CLI 或工具保留 N 个版本（默认 2，CLI 总是保留入口指向的版本），同时清理链接到共享目录外的版本和中断的安装残留 |
 
-`install` 和 `update` 结束时执行 `verify`，退出码反映校验结果。其他命令原样执行，如 `run --rm tool-manager bash`。
+`install` 和 `update` 结束时执行 `verify`，退出码反映校验结果；`daemon` 每轮同样校验，结果只写入日志。`prune` 不会自动执行。其他命令原样执行，如 `run --rm tool-manager bash`。
+
+### 版本自动切换
+
+管理端在共享目录中为每个开发工具维护一组“轨道”链接，类似路牌：`go/tracks/1.27` 指向已安装的最高 1.27.x，`go/tracks/1` 指向最高的 1.x，`latest` 指向最高版本。每次安装、更新和清理后，管理端都会重新计算并原子切换这些链接。
+
+消费容器启动时不记具体版本目录，而是把命令入口接到某个轨道上。命令每次执行都会重新沿链接找到实际版本，所以管理端切换轨道后，消费端新执行的命令立即使用新版本；已经在运行的进程不受影响。
+
+| 消费端的 `EXTRA_TOOLS` | 跟随的轨道 | 效果 |
+| --- | --- | --- |
+| 未指定版本，如 `go`、`node` | 启动时所选版本的主版本，如 `1`、`24` | 补丁和次版本自动升级，主版本升级等重启 |
+| 未指定版本的 `python` | 启动时所选版本的次版本，如 `3.15` | 只自动升级补丁版本；`pythonlib`、虚拟环境和扩展模块都按次版本区分 |
+| 指定版本，如 `go@1.26`、`python@3.14.2` | 所指定的轨道 | 只在该范围内升级；完整版本在 `overwrite` 重装后同样切换 |
+| 尚未安装 | 所请求的轨道，未指定版本时为 `latest` | 先生成命令入口，管理端装好后即可使用；重启后按上面的规则选择轨道 |
+
+共享目录还没有轨道（旧版管理端）时，消费端直接使用所选版本目录，与之前相同，重启才切换。`local` 角色不使用轨道。
 
 ### 版本切换与清理
 
 - CLI 更新时原子切换 `bin/` 入口，旧版本保留在 `releases/` 中，正在运行的会话不受影响。`prune` 看不到其他容器的进程，应在空闲时执行。
-- 开发工具一直保留全部已装版本，直到 `prune`。未指定名称时 `prune` 跳过 python：各容器 home 中的虚拟环境引用共享解释器，管理端看不到这些引用。确认后执行 `prune python`，同时删除不再被引用的 uv 解释器。
+- 开发工具一直保留全部已装版本，直到 `prune`。清理后重新计算轨道：指向已删除版本的轨道随之移除，固定使用这些版本的消费容器会失效。未指定名称时 `prune` 跳过 python：各容器 home 中的虚拟环境引用共享解释器，管理端看不到这些引用。确认后执行 `prune python`，同时删除不再被引用的 uv 解释器。
 - 管理端以 `umask 022` 写入，目录对其他用户可读，消费端可以使用不同的 UID。
 - 同一共享目录不要再以 `local` 角色写入：`local` 可能采纳镜像内工具，留下指向共享目录外的链接（`verify` 报告，`prune` 清理），还会按进程扫描清理 CLI 旧版本。
-- agy 由官方安装器安装并自带更新命令；只读挂载下它的自更新会失败，统一由管理端 `update` 更新。
+- agy 由官方安装器安装并自带更新命令；只读挂载下它的自更新会失败，统一由管理端定时更新。
 
 ### 多容器示例
 
@@ -212,15 +228,16 @@ mkdir -p shared/agent-cli shared/extra-tools shared/codebase
 sudo chown 1000:1000 shared/agent-cli shared/extra-tools shared/codebase
 ```
 
-管理项目 `tool-manager/compose.yml`，按需运行：
+管理项目 `tool-manager/compose.yml`，常驻并每天更新：
 
 ```yaml
 services:
   tool-manager:
     image: ghcr.io/nov12/tool-manager:latest
-    restart: "no"
+    restart: unless-stopped
     user: "1000:1000"
     environment:
+      UPDATE_INTERVAL: 86400
       AGENT_CLIS: pi,agy
       EXTRA_TOOLS: uv,go,python
     volumes:
@@ -229,8 +246,9 @@ services:
 ```
 
 ```bash
-docker compose -f tool-manager/compose.yml run --rm tool-manager        # 安装或更新
-docker compose -f tool-manager/compose.yml run --rm tool-manager list
+docker compose -f tool-manager/compose.yml up -d                        # 常驻，立即更新并按周期更新
+docker compose -f tool-manager/compose.yml logs -f tool-manager         # 查看每轮更新结果
+docker compose -f tool-manager/compose.yml run --rm tool-manager list   # 单次命令，执行完即退出
 ```
 
 只读消费项目，以 `dev-ssh/compose.yml` 为例：

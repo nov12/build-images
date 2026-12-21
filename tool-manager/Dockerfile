@@ -58,6 +58,7 @@ USER ${USER_UID}:${USER_GID}
 
 WORKDIR /opt/shared
 
-ENTRYPOINT ["/usr/bin/tini", "--", "/usr/bin/env", "-u", "LD_PRELOAD", "/usr/local/bin/tool-manager"]
+# 默认常驻并按 UPDATE_INTERVAL 周期更新；-g 把停止信号转发给整个进程组，进行中的下载也能及时退出
+ENTRYPOINT ["/usr/bin/tini", "-g", "--", "/usr/bin/env", "-u", "LD_PRELOAD", "/usr/local/bin/tool-manager"]
 
-CMD ["update"]
+CMD ["daemon"]
