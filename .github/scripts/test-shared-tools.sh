@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # 共享工具冒烟测试：管理端安装到临时共享目录，只读消费者以其他 UID 使用，且不写入共享目录。
 # 用法：CHECK_IMAGE=<本地镜像> test-shared-tools.sh tool-manager | dev-ssh | system-tools
-#   tool-manager  镜像为 tool-manager：install / verify / list / prune，并以只读角色消费
+#   tool-manager  镜像为 tool-manager：install / verify / list / prune / daemon，并以只读角色消费；
+#                 运行中的只读容器通过轨道不重启即用上新版本
 #   dev-ssh       镜像为 dev-ssh：以 manage 角色准备共享目录，再以只读角色 SSH 登录检查
 #   system-tools  镜像自带 Go/Python（dev-go）：local 角色会链接镜像内工具，manage 角色不会
 set -euo pipefail
@@ -73,10 +74,31 @@ mkdir -p "$work/shared/agent-cli" "$work/shared/extra-tools"
 
 case "$mode" in
   tool-manager)
-    log 'install into the shared directories'
     mapfile -t mounts < <(shared_mounts)
     manager=(docker run --rm --user "$uid:$gid" "${mounts[@]}" -e AGENT_CLIS=pi -e "EXTRA_TOOLS=uv,go,python" "$image")
-    "${manager[@]}" install
+
+    log 'readonly consumer starts before the tools are updated'
+    # 先只装旧版 go；消费者跟随 go 主版本轨道，python 尚未安装。
+    docker run --rm --user "$uid:$gid" "${mounts[@]}" -e AGENT_CLIS=none -e EXTRA_TOOLS=go@1.25.0 "$image" install
+    mapfile -t ro_mounts < <(shared_mounts :ro)
+    container="$(docker run -d --network none --user 12345:23456 "${ro_mounts[@]}" \
+      -e HOME=/tmp/consumer -e TOOLS_ROLE=readonly -e AGENT_CLIS=none -e EXTRA_TOOLS=go,python \
+      --entrypoint /usr/bin/env "$image" -u LD_PRELOAD /usr/local/lib/container-common/entrypoint.sh sleep infinity)"
+    # shellcheck disable=SC2016
+    timeout 60s bash -c 'until docker exec "$1" test -L /tmp/extra-tools/bin/python; do sleep 1; done' _ "$container"
+    test "$(docker exec "$container" go env GOVERSION)" = go1.25.0
+    if docker exec "$container" python --version; then exit 1; fi
+
+    log 'install into the shared directories'
+    "${manager[@]}" update
+
+    log 'the running consumer follows the tracks without restarting'
+    go_version="$(docker exec "$container" go env GOVERSION)"
+    printf 'Consumer Go: %s\n' "$go_version"
+    [[ "$go_version" != go1.25.0 ]]
+    docker exec "$container" python --version
+    docker rm -f "$container" >/dev/null
+    container=''
     "${manager[@]}" verify
     "${manager[@]}" list
     releases="$(find "$work/shared" -path '*/releases/*' -mindepth 3 -maxdepth 3 -type d | LC_ALL=C sort)"
@@ -88,6 +110,25 @@ case "$mode" in
     "${manager[@]}" prune --keep 1
     "${manager[@]}" verify
     docker run --rm --user "$uid:$gid" "${mounts[@]}" --entrypoint /usr/bin/env "$image" -u LD_PRELOAD bash -ec "$inside_check"
+
+    log 'default daemon keeps running and repeats the update'
+    container="$(docker run -d --user "$uid:$gid" "${mounts[@]}" -e AGENT_CLIS=pi -e "EXTRA_TOOLS=uv,go,python" \
+      -e CLI_INSTALL_MODE=skip -e TOOLS_INSTALL_MODE=skip -e UPDATE_INTERVAL=1 "$image")"
+    # shellcheck disable=SC2016
+    timeout 300s bash -c '
+      until (($(docker logs "$1" 2>&1 | grep -c "next update in") >= 2)); do
+        [[ "$(docker inspect -f "{{.State.Running}}" "$1")" == true ]] || { echo "daemon exited" >&2; exit 1; }
+        sleep 1
+      done' _ "$container"
+    docker logs "$container" >"$work/daemon.log" 2>&1
+    test "$(grep -c 'verify: ok' "$work/daemon.log")" -ge 2
+    if grep -q 'update cycle failed' "$work/daemon.log"; then exit 1; fi
+    docker stop -t 10 "$container" >/dev/null
+    docker rm "$container" >/dev/null
+    container=''
+    status=0
+    docker run --rm --user "$uid:$gid" "${mounts[@]}" -e UPDATE_INTERVAL=0 "$image" || status=$?
+    test "$status" = 64
 
     log 'readonly consumer with another UID'
     before="$(snapshot)"

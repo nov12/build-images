@@ -1,4 +1,5 @@
-# Runs on demand and exits: docker compose run --rm tool-manager [update|install|list|verify|prune]
+# Stays running and updates at startup, then every UPDATE_INTERVAL seconds: docker compose up -d
+# One-off commands: docker compose run --rm tool-manager [update|install|list|verify|prune]
 # Create the shared directories first, owned by PUID:PGID:
 #   mkdir -p ../shared/agent-cli ../shared/extra-tools && sudo chown 666:666 ../shared/agent-cli ../shared/extra-tools
 
@@ -6,12 +7,16 @@ services:
   tool-manager:
     image: ghcr.io/nov12/tool-manager:latest
     pull_policy: always
-    restart: "no"
+    container_name: tool-manager
+    restart: unless-stopped
 
     # UID:GID that owns the shared directories; consumers may read them with any UID.
     user: "${PUID:-666}:${PGID:-666}"
 
     environment:
+      # Seconds between update rounds; the first round runs at startup.
+      UPDATE_INTERVAL: "${UPDATE_INTERVAL:-86400}"
+
       # codex,claude,opencode,gemini,qwen,kimi,copilot,pi,cline,amp,agy,grok,cursor-agent,omp,dsh,droid,codebuddy,crush,goose | all | none (name@version; agy: latest only; grok, cursor-agent, omp, goose: full versions only)
       AGENT_CLIS: "${AGENT_CLIS-codex,claude,opencode}"
 

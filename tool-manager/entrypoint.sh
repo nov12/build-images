@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# 共享工具管理端：集中安装、更新、校验和清理共享卷中的 Agent CLI 与开发工具，执行完即退出。
+# 共享工具管理端：集中安装、更新、校验和清理共享卷中的 Agent CLI 与开发工具。
+# 默认常驻并按周期更新；其他子命令执行完即退出。
 set -Eeuo pipefail
 
 usage() {
@@ -7,7 +8,9 @@ usage() {
 Usage: tool-manager [command] [options]
 
 Commands:
-  update                 Check AGENT_CLIS / EXTRA_TOOLS once and install newer versions (default)
+  daemon                 Run update now, then every UPDATE_INTERVAL seconds (default 86400);
+                         keeps running (default)
+  update                 Check AGENT_CLIS / EXTRA_TOOLS once and install newer versions
   install                Install missing AGENT_CLIS / EXTRA_TOOLS; reuse installed versions
   list                   List installed versions
   verify                 Check that entries and releases run and stay inside the shared volume
@@ -46,7 +49,7 @@ AGENT_CLI_ROOT="$(agent_cli_root)"
 EXTRA_TOOLS_ROOT="$(extra_tools_root)"
 export AGENT_CLI_ROOT EXTRA_TOOLS_ROOT
 
-command="${1:-update}"
+command="${1:-daemon}"
 if (($#)); then shift; fi
 
 require_volumes() {
@@ -97,6 +100,27 @@ run_install() {
   run_verify
 }
 
+# 常驻模式：启动时更新一轮，之后每隔 UPDATE_INTERVAL 秒再更新；单轮失败只记录，不退出。
+run_daemon() {
+  local interval="${UPDATE_INTERVAL:-86400}" next
+  if [[ ! "$interval" =~ ^[1-9][0-9]{0,8}$ ]]; then
+    log "UPDATE_INTERVAL must be a positive number of seconds (got '$interval'); for a single run use the update command"
+    return 64
+  fi
+  require_volumes write || return
+  log "daemon: updating now and every ${interval}s"
+  while :; do
+    # 每轮在后台子 shell 中运行：PATH 等初始化状态不跨轮累积，set -e 照常生效，
+    # 等待期间也能及时响应停止信号。
+    ( run_install update ) &
+    wait "$!" || log 'update cycle failed; will retry at the next interval'
+    next="$(date -d "@$(($(date +%s) + interval))" '+%F %T %Z' 2>/dev/null || true)"
+    log "next update in ${interval}s${next:+ ($next)}"
+    sleep "$interval" &
+    wait "$!"
+  done
+}
+
 run_prune() {
   local keep=2 dry_run=0 name
   local -a clis=() tools=()
@@ -134,6 +158,7 @@ run_prune() {
 }
 
 case "$command" in
+  daemon) run_daemon ;;
   install | update) run_install "$command" ;;
   list)
     require_volumes read

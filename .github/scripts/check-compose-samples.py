@@ -3,7 +3,7 @@
 
 示例需要能单独复制使用，所以公共段落直接写在每个文件里；这里防止改了一个漏了其他。
 dev-go 的 home 路径不同，比较前把用户目录统一替换为 /home/node。
-tool-manager 和 dev-ssh 直接挂载共享工具目录、不在启动时安装或定时更新，只要求代理段一致。
+tool-manager 和 dev-ssh 直接挂载共享工具目录，不使用公共安装和更新配置段，只要求代理段一致。
 """
 import pathlib
 import re

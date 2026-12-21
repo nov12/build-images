@@ -4,6 +4,7 @@ source "${BASH_SOURCE[0]%/*}/extra-tools/paths.sh"
 source "${BASH_SOURCE[0]%/*}/python.sh"
 source "${BASH_SOURCE[0]%/*}/extra-tools/existing.sh"
 source "${BASH_SOURCE[0]%/*}/extra-tools/releases.sh"
+source "${BASH_SOURCE[0]%/*}/extra-tools/tracks.sh"
 source "${BASH_SOURCE[0]%/*}/extra-tools/go.sh"
 source "${BASH_SOURCE[0]%/*}/extra-tools/dotnet.sh"
 source "${BASH_SOURCE[0]%/*}/extra-tools/python.sh"
@@ -209,53 +210,66 @@ extra_tools_install_archive() (
 )
 
 extra_tools_publish_commands() {
-  local name directory target command wrapper link destination temporary quoted helper
+  local name directory target command wrapper link destination temporary quoted helper pending
+  local -a targets=()
+  local -A available=()
   helper="$(realpath -- "${BASH_SOURCE[0]%/*}/python-command.sh")" || return
   for name in go dotnet python rust node bun deno java uv; do
     directory="$EXTRA_TOOLS_INTERNAL_PROFILE/$name/current/bin"
     case "$name" in dotnet | bun | deno | uv) directory="$EXTRA_TOOLS_INTERNAL_PROFILE/$name/current" ;; esac
+    pending=0 targets=() available=()
     if [[ -d "$directory" ]]; then
-      for wrapper in "$EXTRA_TOOLS_INTERNAL_PROFILE/.commands/$name/"*; do
-        command="${wrapper##*/}"
-        [[ -f "$directory/$command" && -x "$directory/$command" ]] && continue
-        link="$EXTRA_TOOLS_INTERNAL_PROFILE/bin/$command"
-        if [[ "$(readlink -- "$link" 2>/dev/null || true)" == "$wrapper" ]]; then
-          rm -f -- "$link" || return
-        fi
-      done
       for target in "$directory"/*; do
-        [[ -f "$target" && -x "$target" ]] || continue
-        if extra_tools_shared_role && ! common_path_within "$(readlink -f -- "$target")" "$EXTRA_TOOLS_INTERNAL_ROOT"; then
-          extra_tools_log "${target##*/}: target is outside $EXTRA_TOOLS_INTERNAL_ROOT; not published"
+        if [[ -f "$target" && -x "$target" ]]; then targets+=("$target"); fi
+      done
+    elif [[ "${TOOLS_ROLE:-local}" == readonly && -L "$EXTRA_TOOLS_INTERNAL_PROFILE/$name/current" ]]; then
+      # 只读消费端等待管理端安装：current 是尚未生效的轨道链接，按固定清单生成入口。
+      pending=1
+      while IFS= read -r command; do targets+=("$directory/$command"); done < <(extra_tools_pending_commands "$name")
+    else
+      continue
+    fi
+    for target in "${targets[@]}"; do available[${target##*/}]=1; done
+    for wrapper in "$EXTRA_TOOLS_INTERNAL_PROFILE/.commands/$name/"*; do
+      command="${wrapper##*/}"
+      [[ -z "${available[$command]+x}" ]] || continue
+      link="$EXTRA_TOOLS_INTERNAL_PROFILE/bin/$command"
+      if [[ "$(readlink -- "$link" 2>/dev/null || true)" == "$wrapper" ]]; then
+        rm -f -- "$link" || return
+      fi
+    done
+    for target in "${targets[@]}"; do
+      if ((pending == 0)) && extra_tools_shared_role &&
+        ! common_path_within "$(readlink -f -- "$target")" "$EXTRA_TOOLS_INTERNAL_ROOT"; then
+        extra_tools_log "${target##*/}: target is outside $EXTRA_TOOLS_INTERNAL_ROOT; not published"
+        continue
+      fi
+      command="${target##*/}"
+      [[ "$command" =~ ^[a-zA-Z0-9][a-zA-Z0-9._+-]*$ ]] || continue
+      wrapper="$EXTRA_TOOLS_INTERNAL_PROFILE/.commands/$name/$command"
+      link="$EXTRA_TOOLS_INTERNAL_PROFILE/bin/$command"
+      if [[ -e "$link" || -L "$link" ]]; then
+        destination="$(readlink -- "$link" 2>/dev/null || true)"
+        if [[ "$destination" != "$wrapper" && "$destination" != "$target" ]]; then
+          extra_tools_log "$command: existing command belongs to another owner; keeping it"
           continue
         fi
-        command="${target##*/}"
-        [[ "$command" =~ ^[a-zA-Z0-9][a-zA-Z0-9._+-]*$ ]] || continue
-        wrapper="$EXTRA_TOOLS_INTERNAL_PROFILE/.commands/$name/$command"
-        link="$EXTRA_TOOLS_INTERNAL_PROFILE/bin/$command"
-        if [[ -e "$link" || -L "$link" ]]; then
-          destination="$(readlink -- "$link" 2>/dev/null || true)"
-          if [[ "$destination" != "$wrapper" && "$destination" != "$target" ]]; then
-            extra_tools_log "$command: existing command belongs to another owner; keeping it"
-            continue
-          fi
-        fi
-        mkdir -p -- "${wrapper%/*}" "${link%/*}" || return
-        temporary="$wrapper.tmp.$BASHPID"
-        quoted="${target//\'/\'\\\'\'}"
-        if [[ "$name" == uv && "$command" == uv ]]; then
-          printf '#!/usr/bin/env bash\nexec %q uv %q "$@"\n' "$helper" "$target" >"$temporary" || return
-        elif [[ "$name" == uv && "$command" == uvx ]]; then
-          printf '#!/usr/bin/env bash\nexec %q environment %q "$@"\n' "$helper" "$target" >"$temporary" || return
-        elif [[ "$name" == python && -f "$EXTRA_TOOLS_INTERNAL_PROFILE/python/current/pyvenv.cfg" ]]; then
-          printf '#!/usr/bin/env bash\nexec %q environment %q "$@"\n' "$helper" "$target" >"$temporary" || return
-        else
-          printf '#!/bin/sh\nexec '\''%s'\'' "$@"\n' "$quoted" >"$temporary" || return
-        fi
-        chmod 755 "$temporary" && mv -f -- "$temporary" "$wrapper" || return
-        extra_tools_activate "$wrapper" "$link" || return
-      done
-    fi
+      fi
+      mkdir -p -- "${wrapper%/*}" "${link%/*}" || return
+      temporary="$wrapper.tmp.$BASHPID"
+      quoted="${target//\'/\'\\\'\'}"
+      if [[ "$name" == uv && "$command" == uv ]]; then
+        printf '#!/usr/bin/env bash\nexec %q uv %q "$@"\n' "$helper" "$target" >"$temporary" || return
+      elif [[ "$name" == uv && "$command" == uvx ]]; then
+        printf '#!/usr/bin/env bash\nexec %q environment %q "$@"\n' "$helper" "$target" >"$temporary" || return
+      elif [[ "$name" == python && -f "$EXTRA_TOOLS_INTERNAL_PROFILE/python/current/pyvenv.cfg" ]]; then
+        printf '#!/usr/bin/env bash\nexec %q environment %q "$@"\n' "$helper" "$target" >"$temporary" || return
+      else
+        printf '#!/bin/sh\nexec '\''%s'\'' "$@"\n' "$quoted" >"$temporary" || return
+      fi
+      chmod 755 "$temporary" && mv -f -- "$temporary" "$wrapper" || return
+      extra_tools_activate "$wrapper" "$link" || return
+    done
   done
 }
 
@@ -414,11 +428,15 @@ extra_tools_install() (
       fi
     fi
   fi
+  if [[ "${TOOLS_ROLE:-local}" == manage ]]; then
+    extra_tools_refresh_tracks || extra_tools_log 'Track refresh failed; readonly containers keep their current versions'
+  fi
   extra_tools_publish_commands
 )
 
 # 只读角色：从共享卷选择已安装版本，在本容器生成命令入口；不下载、不加锁、不写共享卷。
 # 未列出 EXTRA_TOOLS 时使用共享卷中全部工具，每个工具选最高版本；频道名同样选最高的已装版本。
+# 所选版本通过轨道链接，管理端更新后自动切换（见 extra-tools/tracks.sh）。
 extra_tools_consume() (
   local EXTRA_TOOLS_INTERNAL_ROOT="$1" EXTRA_TOOLS_INTERNAL_PROFILE EXTRA_TOOLS_INTERNAL_REQUEST
   local specification name request directory version selected
@@ -456,19 +474,13 @@ extra_tools_consume() (
     [[ -n "${requests[$name]+x}" ]] || requests[$name]="$request"
   done
   for name in go dotnet python rust node bun deno java uv; do
-    selected=''
+    selected='' version=''
     if [[ -n "${requests[$name]+x}" ]]; then
       EXTRA_TOOLS_INTERNAL_REQUEST="${requests[$name]}"
       while IFS=$'\t' read -r version directory; do
         if extra_tools_probe "$name" "$directory" >/dev/null 2>&1; then selected="$directory"; break; fi
       done < <(extra_tools_cached_releases "$name")
-      if [[ -z "$selected" ]]; then
-        extra_tools_log "ERROR: $name@${requests[$name]} is not installed in shared $EXTRA_TOOLS_INTERNAL_ROOT; run tool-manager install"
-      fi
-    fi
-    if [[ -n "$selected" ]]; then
-      extra_tools_activate_release "$selected" "$EXTRA_TOOLS_INTERNAL_PROFILE/$name/current" || return
-      extra_tools_log "$name: using shared $version"
+      extra_tools_use_track "$name" "${requests[$name]}" "$version" "$selected" || return
     else
       extra_tools_unpublish "$name" || return
     fi
@@ -494,13 +506,21 @@ extra_tools_initialize() {
 }
 
 extra_tools_list() (
-  local EXTRA_TOOLS_INTERNAL_ROOT name version directory state
+  local EXTRA_TOOLS_INTERNAL_ROOT name version directory state link
+  local -A tracks=()
   EXTRA_TOOLS_INTERNAL_ROOT="$(realpath -m -- "$1")" || return
   for name in go dotnet python rust node bun deno java uv; do
     [[ -d "$EXTRA_TOOLS_INTERNAL_ROOT/$name/releases" ]] || continue
     printf '%s\n' "$name"
+    tracks=()
+    while IFS= read -r link; do
+      [[ -L "$link" ]] || continue
+      directory="$(readlink -- "$link")"
+      tracks[${directory##*/}]+="${tracks[${directory##*/}]:+ }${link##*/}"
+    done < <(printf '%s\n' "$EXTRA_TOOLS_INTERNAL_ROOT/$name/tracks/"* | sort -V)
     while IFS=$'\t' read -r version directory state; do
-      printf '    %-20s %s%s\n' "$version" "${directory#"$EXTRA_TOOLS_INTERNAL_ROOT/"}" "${state:+  [$state]}"
+      printf '    %-20s %s%s%s\n' "$version" "${directory#"$EXTRA_TOOLS_INTERNAL_ROOT/"}" "${state:+  [$state]}" \
+        "${tracks[${directory##*/}]:+  <- tracks: ${tracks[${directory##*/}]}}"
     done < <(extra_tools_release_records "$name")
   done
 )
@@ -524,6 +544,12 @@ extra_tools_verify() (
         failed=1
       fi
     done < <(extra_tools_release_records "$name")
+    for link in "$EXTRA_TOOLS_INTERNAL_ROOT/$name/tracks/"*; do
+      if [[ -L "$link" && ! -e "$link" ]]; then
+        extra_tools_log "verify: $name/tracks/${link##*/} is broken; run tool-manager update to refresh tracks"
+        failed=1
+      fi
+    done
   done
   extra_tools_parse_list "${EXTRA_TOOLS:-}" tools || { extra_tools_log 'Invalid EXTRA_TOOLS list'; return 1; }
   for specification in "${tools[@]}"; do
@@ -618,4 +644,6 @@ extra_tools_prune() (
     extra_tools_log "prune: $action ${directory#"$EXTRA_TOOLS_INTERNAL_ROOT/"}"
     [[ "$dry_run" == 1 ]] || rm -rf -- "$directory" || return
   done
+  # 重算轨道：指向已删除版本的轨道随之移除，其余轨道改指保留下来的最高版本。
+  [[ "$dry_run" == 1 ]] || extra_tools_refresh_tracks
 )

@@ -13,7 +13,7 @@ AI Coding Agent 和开发环境的容器镜像。CI 每天跟进上游稳定版�
 | [`orca`](orca/compose.sample.yml) | [stablyai/orca](https://github.com/stablyai/orca) | Orca 客户端的远程运行时（非 Web UI） | `127.0.0.1:6768` | `docker compose logs orca` 复制 `orca://pair` 链接 |
 | [`aionui`](aionui/compose.sample.yml) | [iOfficeAI/AionUi](https://github.com/iOfficeAI/AionUi) | 多 Agent Web UI，维护模式（上游自 v2.2.2 起未再发版），新部署推荐 `t3code` 或 `paseo` | `127.0.0.1:25808` | `docker compose logs aionui` 查看初始账号 |
 | [`dev-ssh`](dev-ssh/compose.sample.yml) | — | SSH 开发机（Node、Task 和基础开发工具），Go、Python 等只读使用共享工具目录 | `2222` | 设置 `PUBLIC_KEY` 后 `ssh -p 2222 apple@主机` |
-| [`tool-manager`](tool-manager/compose.sample.yml) | — | 集中安装、更新、校验和清理共享的 Agent CLI 与开发工具，执行完即退出 | — | `docker compose run --rm tool-manager` |
+| [`tool-manager`](tool-manager/compose.sample.yml) | — | 集中安装、更新、校验和清理共享的 Agent CLI 与开发工具，常驻并按周期自动更新 | — | `docker compose up -d`；单次命令用 `docker compose run --rm tool-manager list` |
 | [`dev-go`](dev-go/compose.sample.yml) | — | SSH 开发机（Go、Python、Node、Task），维护模式，新部署推荐 `dev-ssh` + `tool-manager` | `2222` | 设置 `PUBLIC_KEY` 后 `ssh -p 2222 apple@主机` |
 
 ## 二、快速开始
@@ -28,7 +28,7 @@ docker compose up -d
 - 示例中**未注释的项可直接使用**，注释项按需开启；必填项缺失时 `docker compose` 会直接报错提示。
 - 容器默认以 `666:666` 运行，可用 `PUID` / `PGID` 修改，挂载目录需该用户可写。
 - Agent CLI、开发工具和 Python 包通过 `AGENT_CLIS`、`EXTRA_TOOLS`、`PYTHON_PACKAGES` 在启动时按需安装，并随 home 卷持久化。详见[公共初始化脚本](docs/common.md)。
-- 多个容器共享同一份 Agent CLI 和工具链时，由 `tool-manager` 维护共享目录，其他容器以只读角色使用，见[共享工具目录](docs/common.md#六共享工具目录tool-manager)。
+- 多个容器共享同一份 Agent CLI 和工具链时，由常驻的 `tool-manager` 维护并定时更新共享目录，其他容器以只读角色使用，无需重启即可用上新版本，见[共享工具目录](docs/common.md#六共享工具目录tool-manager)。
 - 宿主机无法直连 npm / GitHub / 模型 API 时再配置代理，见[出站代理](docs/common.md#七出站代理)。
 
 ## 三、网络与安全默认值
