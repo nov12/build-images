@@ -34,6 +34,8 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v7
         with:
+          # 版本标签取文件最后一次提交的日期，需要完整历史
+          fetch-depth: 0
           persist-credentials: false
       - name: Resolve version
         id: resolve
@@ -49,7 +51,13 @@ jobs:
           for role, base in (('live', 'engine-image'), ('research', 'engine-image'), ('research-cuda', 'research-image')):
               assert {'include-group': base} in groups[f'{role}-image']
           PY
-          version="build-$(sha256sum stratforge/Dockerfile stratforge/pyproject.toml | sha256sum | cut -c1-16)"
+          # 标签为 py<Python 主次版本>-<最后提交日期>-<内容哈希>，日期按 UTC 取自提交记录，文件未变时重跑结果不变
+          inputs=(stratforge/Dockerfile stratforge/pyproject.toml)
+          python_version="$(sed -nE 's/^ARG PYTHON_VERSION=([0-9]+\.[0-9]+).*/\1/p' stratforge/Dockerfile)"
+          commit_date="$(TZ=UTC git log -1 --format=%cd --date=format-local:%Y%m%d -- "${inputs[@]}")"
+          content_hash="$(sha256sum "${inputs[@]}" | sha256sum | cut -c1-8)"
+          version="py$python_version-$commit_date-$content_hash"
+          [[ "$version" =~ ^py[0-9]+\.[0-9]+-[0-9]{8}-[0-9a-f]{8}$ ]]
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo 'build=true' >> "$GITHUB_OUTPUT"
 
