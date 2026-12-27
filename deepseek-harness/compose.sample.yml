@@ -2,6 +2,8 @@
 
 services:
   deepseek-harness:
+    # latest = newest release, alpha included; rc = newest release candidate;
+    # dsh-<version> = fixed version, e.g. dsh-0.4.0-rc.1.
     image: ghcr.io/nov12/deepseek-harness:latest
     pull_policy: always
     container_name: deepseek-harness

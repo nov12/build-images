@@ -1,6 +1,6 @@
 # build-images
 
-AI Coding Agent 和开发环境的容器镜像。CI 每天跟进上游稳定版，amd64 / arm64 双架构验证通过后发布到 `ghcr.io/nov12/<镜像>`。
+AI Coding Agent 和开发环境的容器镜像。CI 每天跟进上游稳定版（`deepseek-harness` 上游尚无正式版，见[镜像标签](#deepseek-harness-镜像标签)），amd64 / arm64 双架构验证通过后发布到 `ghcr.io/nov12/<镜像>`。
 
 ## 一、镜像一览
 
@@ -30,6 +30,16 @@ docker compose up -d
 - Agent CLI、开发工具和 Python 包通过 `AGENT_CLIS`、`EXTRA_TOOLS`、`PYTHON_PACKAGES` 在启动时按需安装，并随 home 卷持久化。详见[公共初始化脚本](docs/common.md)。
 - 多个容器共享同一份 Agent CLI 和工具链时，由常驻的 `tool-manager` 维护并定时更新共享目录，其他容器以只读角色使用，无需重启即可用上新版本，见[共享工具目录](docs/common.md#六共享工具目录tool-manager)。
 - 宿主机无法直连 npm / GitHub / 模型 API 时再配置代理，见[出站代理](docs/common.md#七出站代理)。
+
+### deepseek-harness 镜像标签
+
+| 标签 | 内容 |
+| --- | --- |
+| `latest` | 版本号最高的上游发布，含 alpha |
+| `rc` | 版本号最高的 rc，不含 alpha |
+| `dsh-<版本>` | 固定版本，如 `dsh-0.4.0-rc.1` |
+
+`latest` 和 `rc` 指向同一版本时内容相同。从 `latest` 换到 `rc` 可能降级，请先备份 home 卷。
 
 ## 三、网络与安全默认值
 

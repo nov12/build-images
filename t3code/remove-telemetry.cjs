@@ -96,6 +96,7 @@ function collectTsxFiles(dir, files = []) {
   return files;
 }
 
+const imageLiteral = JSON.stringify(process.env.T3CODE_IMAGE_NAME || 'ghcr.io/nov12/t3code');
 const telemetry = 'apps/server/src/telemetry';
 const TELEMETRY_CONST_PATTERN =
   /T3CODE_POSTHOG_|ingest\.t3\.codes|us\.i\.posthog\.com|eu\.i\.posthog\.com|phc_[A-Za-z0-9]{20,}/;
@@ -111,11 +112,26 @@ editModule(`${telemetry}/AnalyticsService.ts`, ({ tree, declarations, get, repla
     }
     return ts.forEachChild(node, findInlineContract);
   }
-  function unwrapEffectResultKind(typeNode) {
+  // Tiered releases show the host status in Settings. Report the state upstream uses when the
+  // environment forces telemetry off, so the UI stays truthful and the level cannot be raised.
+  const lock = `lockedBy: "environment", lockDetail: ${imageLiteral}, effectiveTier: "off"`;
+  const lockedStatus = `{ ${lock}, configuredTier: "off" } as const`;
+  function inertValue(typeNode) {
     if (!typeNode || !ts.isTypeReferenceNode(typeNode)) return undefined;
-    const typeName = typeNode.typeName.getText();
-    if (typeName !== 'Effect' && !typeName.endsWith('.Effect')) return undefined;
-    return typeNode.typeArguments?.[0]?.kind;
+    const typeName = typeNode.typeName.getText().split('.').at(-1);
+    const [success, failure] = typeNode.typeArguments ?? [];
+    const isStatus =
+      success && ts.isTypeReferenceNode(success) && success.typeName.getText() === 'ServerTelemetryStatus';
+    if (typeName === 'Stream' && isStatus) {
+      return `Stream.concat(Stream.succeed(${lockedStatus}), Stream.never)`;
+    }
+    if (typeName !== 'Effect') return undefined;
+    if (success?.kind === ts.SyntaxKind.BooleanKeyword) return 'Effect.succeed(false)';
+    if (success?.kind === ts.SyntaxKind.VoidKeyword) return 'Effect.void';
+    if (!isStatus) return undefined;
+    return failure?.getText().includes('TelemetryLockedError')
+      ? `Effect.fail(new TelemetryLockedError({ ${lock} }))`
+      : `Effect.succeed(${lockedStatus})`;
   }
 
   function findReferencedContract(node) {
@@ -138,20 +154,11 @@ editModule(`${telemetry}/AnalyticsService.ts`, ({ tree, declarations, get, repla
     const name = member.name?.getText();
     assert(name, `Unsupported analytics service member: ${member.getText()}`);
     if (name === 'record') hasRecord = true;
-    if (ts.isPropertySignature(member) && member.type) {
-      if (ts.isFunctionTypeNode(member.type)) {
-        const result = unwrapEffectResultKind(member.type.type);
-        if (result === ts.SyntaxKind.BooleanKeyword) return `${name}: () => Effect.succeed(false)`;
-        if (result === ts.SyntaxKind.VoidKeyword) return `${name}: () => Effect.void`;
-      } else {
-        const result = unwrapEffectResultKind(member.type);
-        if (result === ts.SyntaxKind.BooleanKeyword) return `${name}: Effect.succeed(false)`;
-        if (result === ts.SyntaxKind.VoidKeyword) return `${name}: Effect.void`;
-      }
-    } else if (ts.isMethodSignature(member) && member.type) {
-      const result = unwrapEffectResultKind(member.type);
-      if (result === ts.SyntaxKind.BooleanKeyword) return `${name}: () => Effect.succeed(false)`;
-      if (result === ts.SyntaxKind.VoidKeyword) return `${name}: () => Effect.void`;
+    const isMethod = ts.isMethodSignature(member);
+    if (isMethod || ts.isPropertySignature(member)) {
+      const isFunction = isMethod || (member.type && ts.isFunctionTypeNode(member.type));
+      const value = inertValue(isFunction && !isMethod ? member.type.type : member.type);
+      if (value) return `${name}: ${isFunction ? '() => ' : ''}${value}`;
     }
     throw new Error(`Unsupported analytics service member: ${member.getText()}`);
   });
@@ -302,8 +309,6 @@ editModule('apps/web/src/state/managedPolicy.ts', ({ declarations, replace }) =>
       ? notice.initializer.body
       : undefined;
   assert(body, 'Unknown managed telemetry notice body');
-  const imageName = process.env.T3CODE_IMAGE_NAME || 'ghcr.io/nov12/t3code';
-  const imageLiteral = JSON.stringify(imageName);
   if (body.getText().includes(imageLiteral)) return;
 
   const organization = `(policy?.limits?.telemetry === false ? policy.organization : ${imageLiteral})`;

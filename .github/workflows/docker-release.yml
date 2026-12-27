@@ -90,6 +90,15 @@ on:
       upstream-include-prereleases:
         type: boolean
         default: false
+      # 空格分隔的浮动标签，全部指向本次发布的版本；变体角色只用自己的变体标签。
+      # latest 按上游发布策略复核，其他标签名即预发布通道（rc 只对应 X.Y.Z-rc.N）。
+      moving-tags:
+        type: string
+        default: latest
+      # 用矩阵并行发布同一镜像的多个版本时设为 false，由调用方在全部发布后统一清理
+      prune:
+        type: boolean
+        default: true
       publish:
         type: boolean
         default: false
@@ -124,14 +133,15 @@ jobs:
           ROLES: ${{ inputs.roles }}
           IMAGES: ${{ inputs.images }}
           BUILD_KEY: ${{ inputs.build-key }}
+          MOVING_TAGS: ${{ inputs.moving-tags }}
           MAX_AGE_DAYS: 7
         run: |
           set -uo pipefail
           note() { printf '%s\n' "$*" | tee -a "$GITHUB_STEP_SUMMARY"; }
           # 返回 0 表示需要重建；每个命令显式处理失败，不依赖 set -e。
           needs_build() {
-            local role spec name variant image raw created published age upgrades
-            local -a roles=()
+            local role spec name variant tag image raw created published age upgrades
+            local -a roles=() tags=() images=()
             [[ "$SKIP_ALLOWED" == true ]] || { note "Build: not a scheduled release"; return 0; }
             mapfile -t roles < <(jq -r '.[]' <<<"$ROLES") || return 0
             (( ${#roles[@]} > 0 )) || return 0
@@ -139,7 +149,13 @@ jobs:
               spec="$(jq -r --arg role "$role" '.[$role] // $role' <<<"$IMAGES")" || return 0
               name="${spec%%:*}" variant=''
               [[ "$spec" != *:* ]] || variant="${spec#*:}"
-              image="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/$PROJECT${name:+-$name}:${variant:-latest}"
+              read -ra tags <<<"${variant:-$MOVING_TAGS}"
+              (( ${#tags[@]} > 0 )) || return 0
+              for tag in "${tags[@]}"; do
+                images+=("ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/$PROJECT${name:+-$name}:$tag")
+              done
+            done
+            for image in "${images[@]}"; do
               raw="$(docker buildx imagetools inspect "$image" --raw)" || { note "Build: $image not found"; return 0; }
               jq -e --arg key "$BUILD_KEY" '.annotations["io.build-images.build-key"] == $key' <<<"$raw" >/dev/null \
                 || { note "Build: inputs of $image changed"; return 0; }
@@ -370,7 +386,7 @@ jobs:
         if: inputs.record-build
         uses: actions/upload-artifact@v7
         with:
-          name: build-record-${{ inputs.project }}-${{ matrix.role }}-${{ matrix.arch }}-${{ github.run_id }}
+          name: build-record-${{ inputs.project }}-${{ inputs.version }}-${{ matrix.role }}-${{ matrix.arch }}-${{ github.run_id }}
           path: _build-record/
           if-no-files-found: error
           retention-days: 90
@@ -404,12 +420,12 @@ jobs:
         if: inputs.publish && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && github.event_name != 'pull_request'
         uses: actions/upload-artifact@v7
         with:
-          name: digest-${{ inputs.project }}-${{ matrix.role }}-${{ matrix.arch }}
+          name: digest-${{ inputs.project }}-${{ inputs.version }}-${{ matrix.role }}-${{ matrix.arch }}
           path: _digests/*
           if-no-files-found: error
           retention-days: 1
 
-  # 全部架构检查通过后，合并版本标签，再更新 latest
+  # 全部架构检查通过后，合并版本标签，再更新浮动标签
   publish:
     needs: build
     if: inputs.publish && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && github.event_name != 'pull_request'
@@ -430,7 +446,7 @@ jobs:
       - name: Download verified digests
         uses: actions/download-artifact@v8
         with:
-          pattern: digest-${{ inputs.project }}-${{ matrix.role }}-*
+          pattern: digest-${{ inputs.project }}-${{ inputs.version }}-${{ matrix.role }}-*
           path: _digests
           merge-multiple: true
       - name: Set up Docker Buildx
@@ -441,7 +457,7 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ github.token }}
-      - name: Publish version and verify before updating latest
+      - name: Publish version and verify before updating moving tags
         env:
           GH_TOKEN: ${{ github.token }}
           PROJECT: ${{ inputs.project }}
@@ -453,6 +469,7 @@ jobs:
           UPSTREAM_VERSION_PREFIX: ${{ inputs.upstream-version-prefix }}
           UPSTREAM_TAG_PREFIX: ${{ inputs.upstream-tag-prefix }}
           UPSTREAM_INCLUDE_PRERELEASES: ${{ inputs.upstream-include-prereleases }}
+          MOVING_TAGS: ${{ inputs.moving-tags }}
           RECORD_BUILD: ${{ inputs.record-build }}
         run: |
           set -euo pipefail
@@ -462,7 +479,8 @@ jobs:
           image="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/$PROJECT${name:+-$name}"
           # 变体镜像与默认镜像共用同一仓库，只写入自己的标签，不更新 latest。
           version_tag="$VERSION${variant:+-$variant}"
-          moving_tag="${variant:-latest}"
+          read -ra moving_tags <<<"${variant:-$MOVING_TAGS}"
+          (( ${#moving_tags[@]} > 0 ))
           refs=()
           for arch in amd64 arm64; do
             digest="$(cat "_digests/$PROJECT${ROLE:+-$ROLE}-$arch.txt")"
@@ -487,7 +505,7 @@ jobs:
           done
           head="$(gh api "repos/$GITHUB_REPOSITORY/commits/${{ github.event.repository.default_branch }}" --jq .sha)"
           if [[ "$head" != "$GITHUB_SHA" ]]; then
-            echo "::notice::Default branch advanced; preserving $moving_tag"
+            echo "::notice::Default branch advanced; preserving ${moving_tags[*]}"
             exit 0
           fi
           if [[ -n "$UPSTREAM_REPOSITORY" ]]; then
@@ -495,19 +513,25 @@ jobs:
             if [[ "$UPSTREAM_INCLUDE_PRERELEASES" == true ]]; then
               release_args+=(--include-prereleases)
             fi
-            current="$(python3 .github/scripts/resolve-release.py "${release_args[@]}")"
-            test "${UPSTREAM_VERSION_PREFIX}${current#"$UPSTREAM_TAG_PREFIX"}" = "$VERSION"
+            for tag in "${moving_tags[@]}"; do
+              channel_args=()
+              [[ -n "$variant" || "$tag" == latest ]] || channel_args=(--channel "$tag")
+              current="$(python3 .github/scripts/resolve-release.py "${release_args[@]}" "${channel_args[@]}")"
+              test "${UPSTREAM_VERSION_PREFIX}${current#"$UPSTREAM_TAG_PREFIX"}" = "$VERSION"
+            done
           fi
           manifest_digest="sha256:$(sha256sum manifest.json | cut -d ' ' -f1)"
-          docker buildx imagetools create --tag "$image:$moving_tag" "$image@$manifest_digest"
-          docker buildx imagetools inspect "$image:$moving_tag" --raw > moving.json
-          cmp manifest.json moving.json
-          printf 'Published %s:%s and %s: %s\n' "$image" "$version_tag" "$moving_tag" "$manifest_digest" >> "$GITHUB_STEP_SUMMARY"
+          for tag in "${moving_tags[@]}"; do
+            docker buildx imagetools create --tag "$image:$tag" "$image@$manifest_digest"
+            docker buildx imagetools inspect "$image:$tag" --raw > moving.json
+            cmp manifest.json moving.json
+          done
+          printf 'Published %s:%s and %s: %s\n' "$image" "$version_tag" "${moving_tags[*]}" "$manifest_digest" >> "$GITHUB_STEP_SUMMARY"
 
   # 同一镜像的多个变体并行发布，清理必须等全部标签就绪，否则会误删尚未打标签的摘要
   prune:
     needs: publish
-    if: inputs.publish && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && github.event_name != 'pull_request'
+    if: inputs.prune && inputs.publish && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && github.event_name != 'pull_request'
     permissions:
       contents: read
       packages: write
