@@ -39,13 +39,10 @@ jobs:
     runs-on: ubuntu-26.04
     timeout-minutes: 15
     outputs:
-      version: ${{ steps.resolve.outputs.version }}
-      build: ${{ steps.resolve.outputs.build }}
-      args: ${{ steps.resolve.outputs.args }}
-      build_key: ${{ steps.resolve.outputs.build_key }}
+      releases: ${{ steps.resolve.outputs.releases }}
       pnpm_version: ${{ steps.resolve.outputs.pnpm_version }}
       node_version: ${{ steps.toolchains.outputs.node_version }}
-      upstream_commit: ${{ steps.resolve.outputs.commit }}
+      uv_version: ${{ steps.toolchains.outputs.uv_version }}
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -78,40 +75,48 @@ jobs:
           UV_VERSION: ${{ steps.toolchains.outputs.uv_version }}
         run: |
           set -euo pipefail
-          # DSH releases are currently prereleases; /releases/latest excludes them.
-          tag="$(python3 .github/scripts/resolve-release.py deepseek-ai/deepseek-harness --tag-prefix dsh-v --include-prereleases)"
-          version="${tag#dsh-v}"
-          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]
-          commit="$(gh api "repos/deepseek-ai/deepseek-harness/commits/$tag" --jq .sha)"
-          [[ "$commit" =~ ^[a-f0-9]{40}$ ]]
-          # npm supplies the exact package selected by GitHub, not the release policy.
-          npm view "@deepseek-ai/dsh@$version" version dist.integrity gitHead --json > dsh-release.json
-          test "$(jq -er .version dsh-release.json)" = "$version"
-          integrity="$(jq -er '."dist.integrity" | select(startswith("sha512-"))' dsh-release.json)"
-          printf 'DSH source release: https://github.com/deepseek-ai/deepseek-harness/releases/tag/%s; commit: %s\n' \
-            "$tag" "$commit" >> "$GITHUB_STEP_SUMMARY"
-          cat dsh-release.json >> "$GITHUB_STEP_SUMMARY"
           pnpm_version="$(npm view pnpm@latest version)"
           [[ "$pnpm_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]
-          uv_version="$UV_VERSION"
-          build_key="$(bash .github/scripts/build-key.sh deepseek-harness "$version" "$integrity" "$commit" "$pnpm_version" "$uv_version" "$NODE_VERSION")"
+          # 上游尚无正式版：latest 取版本号最高的发布（含 alpha 和 rc），rc 取最高的 rc。
+          resolve=(python3 .github/scripts/resolve-release.py deepseek-ai/deepseek-harness --tag-prefix dsh-v)
+          latest="$("${resolve[@]}" --include-prereleases)"
+          rc="$("${resolve[@]}" --channel rc)"
+          # 两个标签指向同一版本时只构建一次。
+          if [[ "$latest" == "$rc" ]]; then
+            channels=("$latest latest rc")
+          else
+            channels=("$latest latest" "$rc rc")
+          fi
+          releases='[]'
+          for channel in "${channels[@]}"; do
+            read -r tag moving_tags <<<"$channel"
+            version="${tag#dsh-v}"
+            [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]
+            commit="$(gh api "repos/deepseek-ai/deepseek-harness/commits/$tag" --jq .sha)"
+            [[ "$commit" =~ ^[a-f0-9]{40}$ ]]
+            # npm supplies the exact package selected by GitHub, not the release policy.
+            npm view "@deepseek-ai/dsh@$version" version dist.integrity gitHead --json > dsh-release.json
+            test "$(jq -er .version dsh-release.json)" = "$version"
+            integrity="$(jq -er '."dist.integrity" | select(startswith("sha512-"))' dsh-release.json)"
+            printf 'DSH %s source release: https://github.com/deepseek-ai/deepseek-harness/releases/tag/%s; commit: %s\n' \
+              "$moving_tags" "$tag" "$commit" >> "$GITHUB_STEP_SUMMARY"
+            cat dsh-release.json >> "$GITHUB_STEP_SUMMARY"
+            build_key="$(bash .github/scripts/build-key.sh deepseek-harness "$version" "$integrity" "$commit" "$pnpm_version" "$UV_VERSION" "$NODE_VERSION")"
+            releases="$(jq -c --arg version "$version" --arg moving_tags "$moving_tags" --arg commit "$commit" --arg build_key "$build_key" \
+              '. + [{$version, $moving_tags, $commit, $build_key}]' <<<"$releases")"
+          done
           {
-            echo "version=dsh-$version"
-            echo "commit=$commit"
-            echo "build_key=$build_key"
+            echo "releases=$releases"
             echo "pnpm_version=$pnpm_version"
-            echo 'build=true'
-            echo 'args<<BUILD_ARGS'
-            echo "DSH_VERSION=$version"
-            echo "PNPM_VERSION=$pnpm_version"
-            echo "UV_VERSION=$uv_version"
-            echo "DEPENDENCY_CACHE_REVISION=$build_key"
-            echo BUILD_ARGS
           } >> "$GITHUB_OUTPUT"
 
   release:
+    name: release (${{ matrix.release.version }})
     needs: resolve
-    if: needs.resolve.outputs.build == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        release: ${{ fromJSON(needs.resolve.outputs.releases) }}
     uses: ./.github/workflows/docker-release.yml
     with:
       project: deepseek-harness
@@ -119,16 +124,21 @@ jobs:
       numeric-user-mounts: |
         /home/node
       context: .
-      upstream-revision: ${{ needs.resolve.outputs.upstream_commit }}
+      upstream-revision: ${{ matrix.release.commit }}
       upstream-repository: deepseek-ai/deepseek-harness
       upstream-tag-prefix: dsh-v
       upstream-version-prefix: dsh-
       upstream-include-prereleases: true
-      version: ${{ needs.resolve.outputs.version }}
+      version: dsh-${{ matrix.release.version }}
+      moving-tags: ${{ matrix.release.moving_tags }}
+      prune: false
       build-args: |
         NODE_VERSION=${{ needs.resolve.outputs.node_version }}
-        ${{ needs.resolve.outputs.args }}
-      build-key: ${{ needs.resolve.outputs.build_key }}
+        DSH_VERSION=${{ matrix.release.version }}
+        PNPM_VERSION=${{ needs.resolve.outputs.pnpm_version }}
+        UV_VERSION=${{ needs.resolve.outputs.uv_version }}
+        DEPENDENCY_CACHE_REVISION=${{ matrix.release.build_key }}
+      build-key: ${{ matrix.release.build_key }}
       security-rebuild: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}
       record-build: true
       record-command: |
@@ -158,3 +168,19 @@ jobs:
         uv --version
         node -e "require(require.resolve('node-pty', {paths: ['/opt/dsh/node_modules/@deepseek-ai/dsh-subprocess-local']}))"
       publish: ${{ github.event_name != 'pull_request' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
+
+  # 各版本并行推送到同一镜像，全部打好标签后再清理，否则会误删尚未打标签的摘要
+  prune:
+    needs: release
+    if: github.event_name != 'pull_request' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Prune orphaned versions
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 .github/scripts/prune-images.py "$GITHUB_REPOSITORY_OWNER" deepseek-harness --apply
