@@ -46,6 +46,7 @@ jobs:
           - 6c8fed35dded9ff71c5b46807125457acbb76be6 # v0.0.45: direct PostHog, old relay factory
           - 24e77473ecf41bc1f7142529c7911c1c1aae1d76 # v0.1.9: owner IDs, void record
           - ca81b7b97a1c4b91e5ac25768d0f6629f37732fd # v0.1.12: boolean record
+          - 54edf6af83e72fefa86c2977afdd762b9075101c # v0.1.18: tiered status, lockable setTier
     steps:
       - uses: actions/checkout@v7
         with:
