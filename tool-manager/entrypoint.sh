@@ -9,7 +9,9 @@ Usage: tool-manager [command] [options]
 
 Commands:
   daemon                 Run update now, then every UPDATE_INTERVAL seconds (default 86400);
-                         keeps running (default)
+                         keeps running (default). Each successful round removes old versions,
+                         keeping PRUNE_KEEP (default 2, 0 disables) per CLI and per minor
+                         version of each tool; Python is never pruned automatically
   update                 Check AGENT_CLIS / EXTRA_TOOLS once and install newer versions
   install                Install missing AGENT_CLIS / EXTRA_TOOLS; reuse installed versions
   list                   List installed versions
@@ -100,19 +102,34 @@ run_install() {
   run_verify
 }
 
+# 常驻模式每轮更新后的自动清理，在 run_install 之后的同一子 shell 中调用。
+# CLI 入口由全部消费端共用，按 CLI 保留 keep 个；开发工具可能被消费端固定在某个次版本，
+# 管理端看不到，因此按次版本各保留 keep 个，不会移除任何主、次版本轨道。
+run_auto_prune() {
+  local keep="$1"
+  ((keep > 0)) || return 0
+  agent_cli_prune "$keep" 0 || log 'automatic Agent CLI prune failed; continuing'
+  EXTRA_TOOLS_PRUNE_SCOPE=minor extra_tools_prune "$EXTRA_TOOLS_ROOT" "$keep" 0 ||
+    log 'automatic tool prune failed; continuing'
+}
+
 # 常驻模式：启动时更新一轮，之后每隔 UPDATE_INTERVAL 秒再更新；单轮失败只记录，不退出。
 run_daemon() {
-  local interval="${UPDATE_INTERVAL:-86400}" next
+  local interval="${UPDATE_INTERVAL:-86400}" keep="${PRUNE_KEEP:-2}" next
   if [[ ! "$interval" =~ ^[1-9][0-9]{0,8}$ ]]; then
     log "UPDATE_INTERVAL must be a positive number of seconds (got '$interval'); for a single run use the update command"
+    return 64
+  fi
+  if [[ ! "$keep" =~ ^(0|[1-9][0-9]{0,3})$ ]]; then
+    log "PRUNE_KEEP must be the number of versions to keep, or 0 to disable automatic pruning (got '$keep')"
     return 64
   fi
   require_volumes write || return
   log "daemon: updating now and every ${interval}s"
   while :; do
     # 每轮在后台子 shell 中运行：PATH 等初始化状态不跨轮累积，set -e 照常生效，
-    # 等待期间也能及时响应停止信号。
-    ( run_install update ) &
+    # 等待期间也能及时响应停止信号。校验失败时 set -e 直接结束本轮，保留全部旧版本。
+    ( run_install update; run_auto_prune "$keep" ) &
     wait "$!" || log 'update cycle failed; will retry at the next interval'
     next="$(date -d "@$(($(date +%s) + interval))" '+%F %T %Z' 2>/dev/null || true)"
     log "next update in ${interval}s${next:+ ($next)}"

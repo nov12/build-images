@@ -573,14 +573,16 @@ extra_tools_verify() (
   return "$failed"
 )
 
-# 显式清理：每个工具按版本从新到旧保留 keep 个，链接到卷外的版本和中断残留总是清理。
+# 清理旧版本：每个工具按版本从新到旧保留 keep 个，链接到卷外的版本和中断残留总是清理。
+# EXTRA_TOOLS_PRUNE_SCOPE=minor（常驻模式的自动清理）改为每个次版本各保留 keep 个，
+# 并保留管理端当前选择的版本，避免固定的旧补丁版本被反复删除和重装。
 # 未指定工具时跳过 python：各容器的虚拟环境引用共享解释器，管理端看不到这些引用。
 extra_tools_prune() (
-  local EXTRA_TOOLS_INTERNAL_ROOT="$1" keep="$2" dry_run="$3" lock_fd name version directory state kept
-  local action=removing interpreter interpreters link target
+  local EXTRA_TOOLS_INTERNAL_ROOT="$1" keep="$2" dry_run="$3" lock_fd name version directory state
+  local action=removing interpreter interpreters link target scope="${EXTRA_TOOLS_PRUNE_SCOPE:-all}" series current
   shift 3
   local -a names=("$@") removed=()
-  local -A referenced=()
+  local -A referenced=() kept=()
   [[ "$keep" =~ ^[1-9][0-9]{0,3}$ ]] || { extra_tools_log 'prune: keep must be a positive integer'; return 1; }
   EXTRA_TOOLS_INTERNAL_ROOT="$(realpath -m -- "$EXTRA_TOOLS_INTERNAL_ROOT")" || return
   [[ -d "$EXTRA_TOOLS_INTERNAL_ROOT" ]] || return 0
@@ -596,9 +598,19 @@ extra_tools_prune() (
   interpreters="$EXTRA_TOOLS_INTERNAL_ROOT/python-interpreters"
   for name in "${names[@]}"; do
     extra_tools_supported "$name" || { extra_tools_log "prune: unsupported tool $name"; continue; }
-    kept=0
+    kept=() series=all current=''
+    if [[ "$scope" == minor ]]; then
+      current="$(readlink -f -- "$(extra_tools_profile_directory)/$name/current" 2>/dev/null || true)"
+    fi
     while IFS=$'\t' read -r version directory state; do
-      if [[ -z "$state" ]] && ((kept < keep)); then kept=$((kept + 1)); continue; fi
+      if [[ "$scope" == minor ]]; then
+        series="$(extra_tools_numeric_version "$version")"
+        if [[ "$series" =~ ^([0-9]+\.[0-9]+)\. ]]; then series="${BASH_REMATCH[1]}"; fi
+      fi
+      if [[ -z "$state" ]] && { ((${kept[$series]:-0} < keep)) || [[ "$directory" == "$current" ]]; }; then
+        kept[$series]=$((${kept[$series]:-0} + 1))
+        continue
+      fi
       extra_tools_log "prune: $action ${directory#"$EXTRA_TOOLS_INTERNAL_ROOT/"} ($version${state:+, $state})"
       [[ "$dry_run" == 1 ]] && continue
       if [[ "$name" == python ]]; then

@@ -170,6 +170,26 @@ grep -q 'go: track 1.27.0 removed' <<<"$output"
 grep -Eq 'go1\.27\.1 .*go1\.27\.1\.ffffffff.*<- tracks: 1 1\.27 1\.27\.1 latest' <<<"$output"
 test "$("$work/ro2/bin/go" version)" = 'go version go1.27.1 linux/amd64'
 
+echo '== manage: automatic prune keeps versions per minor series'
+for version in 1.26.1 1.26.2 1.26.3 1.27.2 1.27.3 1.27.4; do
+  fake_release go "go$version.gggggggg" "go$version" bin/go "go version go$version linux/amd64"
+done
+# 管理端固定在较旧的补丁版本，自动清理不能删除它。
+mkdir -p "$work/mgr/go"
+ln -sfn "$shared/extra-tools/go/releases/go1.26.1.gggggggg" "$work/mgr/go/current"
+# shellcheck disable=SC2016
+run mgr TOOLS_ROLE=manage AGENT_CLIS=none EXTRA_TOOLS= bash -euc "$prelude"'
+  EXTRA_TOOLS_PRUNE_SCOPE=minor extra_tools_prune "$EXTRA_TOOLS_ROOT" 1 1
+  test -e "$EXTRA_TOOLS_ROOT/go/releases/go1.27.1.ffffffff"
+  EXTRA_TOOLS_PRUNE_SCOPE=minor extra_tools_prune "$EXTRA_TOOLS_ROOT" 1 0
+'
+test "$(find "$shared/extra-tools/go/releases" -mindepth 1 -maxdepth 1 -printf '%f\n' | sort | xargs)" = \
+  'go1.26.1.gggggggg go1.26.3.gggggggg go1.27.4.gggggggg'
+test "$(readlink "$shared/extra-tools/go/tracks/1.26")" = ../releases/go1.26.3.gggggggg
+test "$("$work/ro2/bin/go" version)" = 'go version go1.27.4 linux/amd64'
+# python 不自动清理。
+test -e "$shared/extra-tools/python/releases/3.15.3.aaaaaaaa"
+
 echo '== local (default): image tools are still adopted'
 # shellcheck disable=SC2016
 run local1 AGENT_CLIS=none EXTRA_TOOLS=go@1.28 TOOLS_UPDATE_INTERVAL=0 \

@@ -111,7 +111,9 @@ case "$mode" in
     "${manager[@]}" verify
     docker run --rm --user "$uid:$gid" "${mounts[@]}" --entrypoint /usr/bin/env "$image" -u LD_PRELOAD bash -ec "$inside_check"
 
-    log 'default daemon keeps running and repeats the update'
+    log 'default daemon keeps running, repeats the update and removes old versions'
+    # 默认保留 2 个：入口指向的版本和较新的 0.0.2。
+    mkdir -p "$work/shared/agent-cli/releases/pi/0.0.1" "$work/shared/agent-cli/releases/pi/0.0.2"
     container="$(docker run -d --user "$uid:$gid" "${mounts[@]}" -e AGENT_CLIS=pi -e "EXTRA_TOOLS=uv,go,python" \
       -e CLI_INSTALL_MODE=skip -e TOOLS_INSTALL_MODE=skip -e UPDATE_INTERVAL=1 "$image")"
     # shellcheck disable=SC2016
@@ -123,11 +125,16 @@ case "$mode" in
     docker logs "$container" >"$work/daemon.log" 2>&1
     test "$(grep -c 'verify: ok' "$work/daemon.log")" -ge 2
     if grep -q 'update cycle failed' "$work/daemon.log"; then exit 1; fi
+    test ! -e "$work/shared/agent-cli/releases/pi/0.0.1"
+    test -e "$work/shared/agent-cli/releases/pi/0.0.2"
     docker stop -t 10 "$container" >/dev/null
     docker rm "$container" >/dev/null
     container=''
     status=0
     docker run --rm --user "$uid:$gid" "${mounts[@]}" -e UPDATE_INTERVAL=0 "$image" || status=$?
+    test "$status" = 64
+    status=0
+    docker run --rm --user "$uid:$gid" "${mounts[@]}" -e PRUNE_KEEP=all "$image" || status=$?
     test "$status" = 64
 
     log 'readonly consumer with another UID'
