@@ -17,6 +17,10 @@ services:
       # Seconds between update rounds; the first round runs at startup.
       UPDATE_INTERVAL: "${UPDATE_INTERVAL:-86400}"
 
+      # Old versions are removed after each successful round, keeping this many per CLI and
+      # per minor version of each tool (Python excluded). 0 = never remove automatically.
+      PRUNE_KEEP: "${PRUNE_KEEP:-2}"
+
       # codex,claude,opencode,gemini,qwen,kimi,copilot,pi,cline,amp,agy,grok,cursor-agent,omp,dsh,droid,codebuddy,crush,goose | all | none (name@version; agy: latest only; grok, cursor-agent, omp, goose: full versions only)
       AGENT_CLIS: "${AGENT_CLIS-codex,claude,opencode}"
 

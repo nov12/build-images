@@ -12,7 +12,7 @@ agent_cli_log() {
 agent_cli_is_running() {
   local name="$1" proc cmd exe
 
-  # 管理端看不到消费容器的进程；入口原子切换，旧版本保留到显式 prune。
+  # 管理端看不到消费容器的进程；入口原子切换，旧版本由 prune 按保留数量清理。
   [[ "${TOOLS_ROLE:-local}" != manage ]] || return 1
 
   for proc in /proc/[0-9]*; do
@@ -719,8 +719,8 @@ agent_cli_verify() {
   return "$failed"
 }
 
-# 显式清理：每个 CLI 保留入口指向的版本，再按新旧保留其余版本，总数不超过 keep。
-# 清理不检查进程，消费容器中仍在运行的旧版本会失效，应在空闲时执行。
+# 清理旧版本：每个 CLI 保留入口指向的版本，再按新旧保留其余版本，总数不超过 keep。
+# 清理不检查进程，消费容器中仍在运行的、超出保留数量的旧版本会失效。
 agent_cli_prune() {
   local keep="$1" dry_run="$2" fd name current release kept action=removing
   shift 2
