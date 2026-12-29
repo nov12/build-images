@@ -10,6 +10,7 @@ on:
       - "common/**"
       - ".github/scripts/resolve-toolchains.sh"
       - ".github/scripts/resolve-release.py"
+      - ".github/scripts/npm-release-view.sh"
       - ".github/workflows/paseo.build.yml"
       - ".github/workflows/docker-release.yml"
   push:
@@ -21,6 +22,7 @@ on:
       - "common/**"
       - ".github/scripts/resolve-toolchains.sh"
       - ".github/scripts/resolve-release.py"
+      - ".github/scripts/npm-release-view.sh"
       - ".github/workflows/paseo.build.yml"
       - ".github/workflows/docker-release.yml"
   schedule:
@@ -37,7 +39,8 @@ concurrency:
 jobs:
   resolve:
     runs-on: ubuntu-26.04
-    timeout-minutes: 10
+    # 3 分钟等待 + 收尾探测仍要留出余量，超时会把跳过路径变成失败。
+    timeout-minutes: 20
     outputs:
       version: ${{ steps.resolve.outputs.version }}
       build: ${{ steps.resolve.outputs.build }}
@@ -65,27 +68,45 @@ jobs:
           PASEO_PASSWORD=configuration-only docker compose -f paseo/compose.sample.yml config --quiet
       - name: Resolve stable release
         id: resolve
+        timeout-minutes: 5
         env:
           GH_TOKEN: ${{ github.token }}
           NODE_VERSION: ${{ steps.toolchains.outputs.node_version }}
         run: |
           set -euo pipefail
-          tag="$(python3 .github/scripts/resolve-release.py getpaseo/paseo)"
+          source .github/scripts/npm-release-view.sh
+
+          tag="$(timeout --kill-after=2s 30s python3 .github/scripts/resolve-release.py getpaseo/paseo)"
           [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
-          commit="$(gh api "repos/getpaseo/paseo/commits/$tag" --jq .sha)"
+          commit="$(timeout --kill-after=2s 30s gh api "repos/getpaseo/paseo/commits/$tag" --jq .sha)"
           [[ "$commit" =~ ^[a-f0-9]{40}$ ]]
-          echo "commit=$commit" >> "$GITHUB_OUTPUT"
-          printf 'Source release %s commit: %s\n' "$tag" "$commit" >> "$GITHUB_STEP_SUMMARY"
           version="${tag#v}"
-          test "$(npm view "@getpaseo/cli@$version" version)" = "$version"
-          npm view "@getpaseo/cli@$version" version dist.integrity --json >> "$GITHUB_STEP_SUMMARY"
+
+          # 上游可能先发 GitHub release、过一会儿才发布同版本到 npm。
+          deadline=$SECONDS
+          if [[ "$GITHUB_EVENT_NAME" == schedule ]]; then
+            deadline=$((deadline + 180))
+          fi
+          if metadata="$(npm_release_view @getpaseo/cli "$version" "$deadline")"; then
+            :
+          else
+            status=$?
+            (( status == 3 )) || exit "$status"
+            message="GitHub release $tag exists, but @getpaseo/cli@$version is not visible on npm."
+            if [[ "$GITHUB_EVENT_NAME" != schedule ]]; then
+              printf '::error::%s\n' "$message"
+              exit 1
+            fi
+            printf '::warning::%s Skipping this scheduled release.\n' "$message"
+            printf '%s Skipping build for this run.\n' "$message" >> "$GITHUB_STEP_SUMMARY"
+            printf 'build=false\n' >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          printf 'Source release %s commit: %s\n%s\n' "$tag" "$commit" "$metadata" >> "$GITHUB_STEP_SUMMARY"
           build_key="$(bash .github/scripts/build-key.sh paseo "$version" "$commit" "$NODE_VERSION")"
-          {
-            echo "args=PASEO_VERSION=$version"
-            echo "version=paseo-$version"
-            echo "build_key=$build_key"
-            echo 'build=true'
-          } >> "$GITHUB_OUTPUT"
+          printf 'args=PASEO_VERSION=%s\nversion=paseo-%s\nbuild_key=%s\ncommit=%s\nbuild=true\n' \
+            "$version" "$version" "$build_key" "$commit" >> "$GITHUB_OUTPUT"
 
   release:
     needs: resolve
