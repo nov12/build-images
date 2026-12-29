@@ -10,6 +10,7 @@ on:
       - "common/**"
       - ".github/scripts/resolve-toolchains.sh"
       - ".github/scripts/resolve-release.py"
+      - ".github/scripts/npm-release-view.sh"
       - ".github/workflows/deepseek-harness.build.yml"
       - ".github/workflows/docker-release.yml"
   push:
@@ -21,6 +22,7 @@ on:
       - "common/**"
       - ".github/scripts/resolve-toolchains.sh"
       - ".github/scripts/resolve-release.py"
+      - ".github/scripts/npm-release-view.sh"
       - ".github/workflows/deepseek-harness.build.yml"
       - ".github/workflows/docker-release.yml"
   schedule:
@@ -37,8 +39,10 @@ concurrency:
 jobs:
   resolve:
     runs-on: ubuntu-26.04
-    timeout-minutes: 15
+    # 11 分 30 秒等待 + 收尾探测仍要留出余量，超时会把跳过路径变成失败。
+    timeout-minutes: 30
     outputs:
+      build: ${{ steps.resolve.outputs.build }}
       releases: ${{ steps.resolve.outputs.releases }}
       pnpm_version: ${{ steps.resolve.outputs.pnpm_version }}
       node_version: ${{ steps.toolchains.outputs.node_version }}
@@ -69,16 +73,19 @@ jobs:
           docker compose -f deepseek-harness/compose.sample.yml config --quiet
       - name: Resolve current releases
         id: resolve
+        timeout-minutes: 15
         env:
           GH_TOKEN: ${{ github.token }}
           NODE_VERSION: ${{ steps.toolchains.outputs.node_version }}
           UV_VERSION: ${{ steps.toolchains.outputs.uv_version }}
         run: |
           set -euo pipefail
-          pnpm_version="$(npm view pnpm@latest version)"
+          source .github/scripts/npm-release-view.sh
+
+          pnpm_version="$(timeout --kill-after=2s 15s npm view pnpm@latest version --fetch-retries=0)"
           [[ "$pnpm_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]
           # 上游尚无正式版：latest 取版本号最高的发布（含 alpha 和 rc），rc 取最高的 rc。
-          resolve=(python3 .github/scripts/resolve-release.py deepseek-ai/deepseek-harness --tag-prefix dsh-v)
+          resolve=(timeout --kill-after=2s 30s python3 .github/scripts/resolve-release.py deepseek-ai/deepseek-harness --tag-prefix dsh-v)
           latest="$("${resolve[@]}" --include-prereleases)"
           rc="$("${resolve[@]}" --channel rc)"
           # 两个标签指向同一版本时只构建一次。
@@ -87,25 +94,61 @@ jobs:
           else
             channels=("$latest latest" "$rc rc")
           fi
+
+          # 上游先发 GitHub release，十几到二十几分钟后才把同版本发布到 npm。
+          # 定时任务落在窗口里时有界等待，超出预算整轮跳过，由下一轮补上。
+          deadline=$SECONDS
+          wait_budget=0
+          if [[ "$GITHUB_EVENT_NAME" == schedule ]]; then
+            wait_budget=690
+            deadline=$((deadline + wait_budget))
+          fi
           releases='[]'
           for channel in "${channels[@]}"; do
             read -r tag moving_tags <<<"$channel"
             version="${tag#dsh-v}"
             [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]
-            commit="$(gh api "repos/deepseek-ai/deepseek-harness/commits/$tag" --jq .sha)"
+            commit="$(timeout --kill-after=2s 30s gh api "repos/deepseek-ai/deepseek-harness/commits/$tag" --jq .sha)"
             [[ "$commit" =~ ^[a-f0-9]{40}$ ]]
-            # npm supplies the exact package selected by GitHub, not the release policy.
-            npm view "@deepseek-ai/dsh@$version" version dist.integrity gitHead --json > dsh-release.json
-            test "$(jq -er .version dsh-release.json)" = "$version"
-            integrity="$(jq -er '."dist.integrity" | select(startswith("sha512-"))' dsh-release.json)"
-            printf 'DSH %s source release: https://github.com/deepseek-ai/deepseek-harness/releases/tag/%s; commit: %s\n' \
-              "$moving_tags" "$tag" "$commit" >> "$GITHUB_STEP_SUMMARY"
-            cat dsh-release.json >> "$GITHUB_STEP_SUMMARY"
+
+            if metadata="$(npm_release_view @deepseek-ai/dsh "$version" "$deadline")"; then
+              :
+            else
+              status=$?
+              (( status == 3 )) || exit "$status"
+              message="GitHub release $tag ($moving_tags) exists, but @deepseek-ai/dsh@$version is not visible on npm."
+              if [[ "$GITHUB_EVENT_NAME" != schedule ]]; then
+                printf '::error::%s\n' "$message"
+                exit 1
+              fi
+              printf '::warning::%s Skipping this scheduled release.\n' "$message"
+              printf '%s Waited up to %ss. Skipping build and prune for this run.\n' \
+                "$message" "$wait_budget" >> "$GITHUB_STEP_SUMMARY"
+              printf 'build=false\nreleases=[]\n' >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+
+            # npm 没有 gitHead 时只能记录 GitHub commit，不能伪造成来源一致。
+            if jq -e 'has("gitHead")' <<<"$metadata" > /dev/null; then
+              if ! jq -e --arg commit "$commit" '.gitHead == $commit' <<<"$metadata" > /dev/null; then
+                printf '::error::npm gitHead does not match GitHub commit %s for %s\n' "$commit" "$tag"
+                exit 1
+              fi
+            else
+              printf '::warning::npm metadata has no gitHead for @deepseek-ai/dsh@%s\n' "$version"
+              printf 'npm omitted gitHead for @deepseek-ai/dsh@%s. Source commit is unconfirmed by npm.\n' \
+                "$version" >> "$GITHUB_STEP_SUMMARY"
+            fi
+
+            integrity="$(jq -er '."dist.integrity"' <<<"$metadata")"
+            printf 'DSH %s source release: https://github.com/deepseek-ai/deepseek-harness/releases/tag/%s; commit: %s\n%s\n' \
+              "$moving_tags" "$tag" "$commit" "$metadata" >> "$GITHUB_STEP_SUMMARY"
             build_key="$(bash .github/scripts/build-key.sh deepseek-harness "$version" "$integrity" "$commit" "$pnpm_version" "$UV_VERSION" "$NODE_VERSION")"
-            releases="$(jq -c --arg version "$version" --arg moving_tags "$moving_tags" --arg commit "$commit" --arg build_key "$build_key" \
-              '. + [{$version, $moving_tags, $commit, $build_key}]' <<<"$releases")"
+            releases="$(jq -c --arg version "$version" --arg moving_tags "$moving_tags" --arg commit "$commit" --arg integrity "$integrity" --arg build_key "$build_key" \
+              '. + [{$version, $moving_tags, $commit, $integrity, $build_key}]' <<<"$releases")"
           done
           {
+            echo "build=true"
             echo "releases=$releases"
             echo "pnpm_version=$pnpm_version"
           } >> "$GITHUB_OUTPUT"
@@ -113,6 +156,8 @@ jobs:
   release:
     name: release (${{ matrix.release.version }})
     needs: resolve
+    # 定时任务等待到期仍未见 npm 包时整轮跳过，不能在展开矩阵前失败。
+    if: needs.resolve.outputs.build == 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -167,12 +212,18 @@ jobs:
         pnpm --version | grep -Fx "${{ needs.resolve.outputs.pnpm_version }}"
         uv --version
         node -e "require(require.resolve('node-pty', {paths: ['/opt/dsh/node_modules/@deepseek-ai/dsh-subprocess-local']}))"
+        # 镜像内锁文件必须与 resolve 选定的版本和 integrity 一致，防止标签与内容错配。
+        jq -e --arg version '${{ matrix.release.version }}' \
+          --arg integrity '${{ matrix.release.integrity }}' \
+          '.packages["node_modules/@deepseek-ai/dsh"] | .version == $version and .integrity == $integrity' \
+          /usr/local/share/build-images/deepseek-harness-package-lock.json
       publish: ${{ github.event_name != 'pull_request' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
 
   # 各版本并行推送到同一镜像，全部打好标签后再清理，否则会误删尚未打标签的摘要
   prune:
     needs: release
-    if: github.event_name != 'pull_request' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    # 只有本轮 release 成功才清理；跳过发布时没有新摘要需要回收。
+    if: needs.release.result == 'success' && github.event_name != 'pull_request' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
     runs-on: ubuntu-26.04
     timeout-minutes: 10
     steps:
