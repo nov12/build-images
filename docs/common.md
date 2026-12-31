@@ -131,7 +131,9 @@ uv 工具环境默认位于 `$UV_ENVIRONMENTS_ROOT/tools`（可用原生 `UV_TOO
 
 跨容器共享虚拟环境仍要求相同的容器内路径和兼容的解释器、架构、系统库，通常还要挂载对应的解释器目录。不要让不同依赖需求同时修改同一项目环境；`uv add/remove/sync` 会修改选中的环境。普通 pip 共享目录的并发手动安装也需要调用方协调。
 
-镜像环境提供默认路径，Bash 登录 shell 会按实际 home 和 `*_ROOT` 重新计算；`dev-go`、`dev-ssh` 的 SSH 配置也传递这些变量。通过 `docker exec` 使用自定义根目录时建议执行 `bash -lc '你的命令'`；直接执行命令不会继承入口进程后来导出的环境变量。
+镜像环境提供默认路径，Bash 登录 shell 会按实际 home 和 `*_ROOT` 重新计算；`dev-go`、`dev-ssh` 的 SSH 配置也传递这些变量。`paseo`、`t3code`、`orca` 的静态 PATH 使用 `/tmp/agent-cli/bin`，启动时由 common 原子链接到当前 `AGENT_CLI_ROOT/bin`，因此本地和共享模式都可直接执行 `docker exec -it paseo codex login`。入口保存在本容器私有的 `/tmp/agent-cli`，不写入共享卷，也不退回 home 中残留的 CLI；不要把该内部入口目录用作安装根目录。本地模式仍会识别通过该入口运行的脚本型 CLI，运行期间推迟更新和清理。只有静态 PATH 已接入此入口的镜像才创建它，其他 common 消费者保持原行为。
+
+直接执行命令不会继承入口进程后来导出的环境变量。其他镜像，或通过单次 `docker exec -e AGENT_CLI_ROOT=...` 更换根目录时，仍使用 `bash -lc '你的命令'`。
 
 ## 六、共享工具目录（tool-manager）
 
@@ -166,7 +168,7 @@ uv 工具环境默认位于 `$UV_ENVIRONMENTS_ROOT/tools`（可用原生 `UV_TOO
 | CLI 命令入口 | `$AGENT_CLI_ROOT/bin`，各容器共用 | | |
 | 工具命令入口 | `/tmp/extra-tools/bin`，各容器本地，启动时重建 | | |
 
-`tool-manager` 和 `dev-ssh` 镜像已设置这两个 `*_ROOT`；其他镜像接入时在 Compose 中显式设置，不依赖 `$HOME` 推导。`dev-ssh` 的 sshd `SetEnv` 传递 `PATH`、`TOOLS_ROLE`、两个 `*_ROOT` 和代理变量，SSH 登录后即可使用共享工具；`docker exec` 时使用 `bash -lc '命令'`。
+`tool-manager` 和 `dev-ssh` 镜像已设置这两个 `*_ROOT`；其他镜像接入时在 Compose 中显式设置，不依赖 `$HOME` 推导。`dev-ssh` 的 sshd `SetEnv` 传递 `PATH`、`TOOLS_ROLE`、两个 `*_ROOT` 和代理变量，SSH 登录后即可使用共享工具。`paseo`、`t3code`、`orca` 支持直接 `docker exec` 调用所选根目录中的 CLI；其他镜像使用自定义根目录时可执行 `bash -lc '命令'`。
 
 ### tool-manager 子命令
 

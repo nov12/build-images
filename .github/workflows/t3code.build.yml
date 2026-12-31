@@ -4,6 +4,7 @@ on:
   workflow_dispatch:
   pull_request:
     paths:
+      - ".github/scripts/test-shared-tools.sh"
       - "t3code/**"
       - "!t3code/compose*.yml"
       - "!t3code/.env.example"
@@ -15,6 +16,7 @@ on:
   push:
     branches: [main]
     paths:
+      - ".github/scripts/test-shared-tools.sh"
       - "t3code/**"
       - "!t3code/compose*.yml"
       - "!t3code/.env.example"
@@ -141,6 +143,7 @@ jobs:
         /home/node
         /data
       context: .
+      smoke-command: bash .github/scripts/test-shared-tools.sh agent-cli-path
       check-command: |
         find /usr/local/lib/container-common -type f -name '*.sh' -print0 | xargs -0 -r -n 1 bash -n
         AGENT_CLIS=none CLI_UPDATE_INTERVAL=0 /usr/local/lib/container-common/entrypoint.sh t3 --help >/dev/null

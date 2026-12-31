@@ -182,7 +182,7 @@ RUN /opt/t3/t3 --help >/dev/null \
 
 ENV LANG=C.UTF-8 \
     HOME=/home/node \
-    PATH="/opt/t3:/home/node/agent-cli/bin:/tmp/extra-tools/bin:/home/node/pythonlib/bin:/home/node/.local/bin:${PATH}" \
+    PATH="/opt/t3:/tmp/agent-cli/bin:/tmp/extra-tools/bin:/home/node/pythonlib/bin:/home/node/.local/bin:${PATH}" \
     T3CODE_NO_BROWSER=1 \
     CLI_UPDATE_INTERVAL=86400
 

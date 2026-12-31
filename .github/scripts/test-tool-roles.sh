@@ -55,6 +55,8 @@ run() {
 prelude='
   source "$COMMON/init.sh"
   extra_tools_profile_directory() { printf "%s\n" "$PROFILE"; }
+  agent_cli_profile_directory() { printf "%s/agent-cli\n" "$PROFILE"; }
+  PATH="$(agent_cli_profile_directory)/bin:$PATH"
 '
 
 echo '== readonly: newest shared versions, no writes'
@@ -202,5 +204,91 @@ test "$(readlink -f "$work/local1/go/current/bin/go")" = "$work/image/go/bin/go"
 echo '== invalid role is rejected'
 # shellcheck disable=SC2016
 if run bad TOOLS_ROLE=shared AGENT_CLIS=none bash -euc "$prelude"'agent_cli_initialize' 2>/dev/null; then exit 1; fi
+
+echo '== existing images: no fixed entry is created unless static PATH uses it'
+# shellcheck disable=SC2016
+run legacy-entry AGENT_CLIS=none bash -euc "$prelude"'
+  PATH=/usr/bin:/bin
+  agent_cli_initialize
+  test ! -e "$(agent_cli_profile_directory)"
+'
+
+echo '== CLI PATH: fresh exec environment follows the selected root'
+fake_tool "$work/home/agent-cli/bin/cli-path-check" local
+fake_tool "$shared/agent-cli/bin/cli-path-check" shared
+fake_tool "$work/custom-cli/bin/cli-path-check" custom
+for selection in local readonly custom; do
+  role=local root='' expected=local
+  case "$selection" in
+    readonly) role=readonly root="$shared/agent-cli" expected=shared ;;
+    custom) root="$work/custom-cli" expected=custom ;;
+  esac
+  before="$(snapshot)"
+  # shellcheck disable=SC2016
+  run "exec-$selection" TOOLS_ROLE="$role" AGENT_CLI_ROOT="$root" AGENT_CLIS=none bash -euc "$prelude"'
+    agent_cli_initialize
+    test "$(readlink "$(agent_cli_profile_directory)/bin")" = "$AGENT_CLI_ROOT/bin"
+  '
+  test "$(env -i PATH="$work/exec-$selection/agent-cli/bin:/usr/bin:/bin" cli-path-check)" = "$expected"
+  test "$(snapshot)" = "$before"
+done
+# 更新共享入口后，无需再次初始化；新命令也无需重新枚举。
+fake_tool "$shared/agent-cli/releases/path-test/next/cli-path-check" shared-next
+ln -s ../releases/path-test/next/cli-path-check "$shared/agent-cli/bin/.cli-path-check-next"
+mv -Tf "$shared/agent-cli/bin/.cli-path-check-next" "$shared/agent-cli/bin/cli-path-check"
+test "$(env -i PATH="$work/exec-readonly/agent-cli/bin:/usr/bin:/bin" cli-path-check)" = shared-next
+fake_tool "$shared/agent-cli/bin/cli-path-late" late
+test "$(env -i PATH="$work/exec-readonly/agent-cli/bin:/usr/bin:/bin" cli-path-late)" = late
+rm "$shared/agent-cli/bin/cli-path-check"
+if env -i PATH="$work/exec-readonly/agent-cli/bin:/usr/bin:/bin" cli-path-check 2>/dev/null; then exit 1; fi
+# 固定入口不能被已有的 /tmp 目录软链接重定向。
+mkdir -p "$work/bad-entry" "$work/unrelated"
+ln -s "$work/unrelated" "$work/bad-entry/agent-cli"
+# shellcheck disable=SC2016
+if run bad-entry AGENT_CLIS=none bash -euc "$prelude"'agent_cli_initialize' 2>/dev/null; then exit 1; fi
+test -z "$(find "$work/unrelated" -mindepth 1 -print -quit)"
+# 安装根目录与内部入口重叠时，明确报错而不生成循环链接。
+# shellcheck disable=SC2016
+if run reserved-entry AGENT_CLI_ROOT="$work/reserved-entry/agent-cli" AGENT_CLIS=none \
+  bash -euc "$prelude"'agent_cli_initialize' 2>/dev/null; then exit 1; fi
+test ! -e "$work/reserved-entry"
+
+echo '== local updates: interpreted CLI through the fixed entry stays protected'
+active_root="$work/active-cli"
+# 不与宿主机上的真实 Agent 或同时运行的另一轮测试重名。
+active_name="test-agent-cli-running-$BASHPID"
+mkdir -p "$active_root/releases/$active_name/1.0.0/node_modules/.bin" "$active_root/bin"
+printf '#!%s\nif (process.argv.includes("--version")) console.log("1.0.0");\nelse { require("node:fs").writeFileSync(process.argv[2], "ready"); setInterval(() => {}, 1000); }\n' \
+  "$(command -v node)" >"$active_root/releases/$active_name/1.0.0/node_modules/.bin/$active_name"
+chmod 755 "$active_root/releases/$active_name/1.0.0/node_modules/.bin/$active_name"
+fake_tool "$active_root/releases/$active_name/2.0.0/node_modules/.bin/$active_name" 2.0.0
+ln -s "../releases/$active_name/1.0.0/node_modules/.bin/$active_name" "$active_root/bin/$active_name"
+# shellcheck disable=SC2016
+run active-entry AGENT_CLI_ROOT="$active_root" ACTIVE_CLI_NAME="$active_name" AGENT_CLIS=none bash -euc "$prelude"'
+  agent_cli_initialize
+  "$(agent_cli_profile_directory)/bin/$ACTIVE_CLI_NAME" "$PROFILE/ready" &
+  running_pid=$!
+  trap '\''kill "$running_pid" 2>/dev/null || true; wait "$running_pid" 2>/dev/null || true'\'' EXIT
+  for ((attempt = 0; attempt < 100; attempt++)); do
+    [[ ! -e "$PROFILE/ready" ]] || break
+    sleep 0.02
+  done
+  test -e "$PROFILE/ready"
+  cmd="$(tr "\\0" " " <"/proc/$running_pid/cmdline")"
+  [[ "$cmd" == *"$(agent_cli_profile_directory)/bin/$ACTIVE_CLI_NAME "* ]]
+  agent_cli_is_running "$ACTIVE_CLI_NAME"
+  agent_cli_update_one "$ACTIVE_CLI_NAME" unused-test-package 2.0.0
+  test "$(readlink "$AGENT_CLI_ROOT/bin/$ACTIVE_CLI_NAME")" = "../releases/$ACTIVE_CLI_NAME/1.0.0/node_modules/.bin/$ACTIVE_CLI_NAME"
+  agent_cli_prune_old "$ACTIVE_CLI_NAME" 2.0.0
+  test -d "$AGENT_CLI_ROOT/releases/$ACTIVE_CLI_NAME/1.0.0"
+  if TOOLS_ROLE=manage agent_cli_is_running "$ACTIVE_CLI_NAME"; then exit 1; fi
+  kill "$running_pid"
+  wait "$running_pid" 2>/dev/null || true
+  trap - EXIT
+  if agent_cli_is_running "$ACTIVE_CLI_NAME"; then exit 1; fi
+  agent_cli_update_one "$ACTIVE_CLI_NAME" unused-test-package 2.0.0
+  test "$("$ACTIVE_CLI_NAME" --version)" = 2.0.0
+  test ! -e "$AGENT_CLI_ROOT/releases/$ACTIVE_CLI_NAME/1.0.0"
+'
 
 echo 'Tool roles: ok'

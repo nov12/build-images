@@ -53,6 +53,7 @@ docker compose up -d
 | 镜像 | 调整 |
 | --- | --- |
 | `t3code` | 构建期移除 PostHog 遥测、匿名设备标识和 T3 Connect / Axiom 追踪；自动发现 `agy`（Antigravity）CLI；启动日志默认不打印配对令牌（`T3CODE_PRINT_STARTUP_PAIRING=1` 恢复） |
+| `paseo` | 默认 OpenAI 登录路径未认证时提示登录，保留设置入口；后台探测确认登出后撤销可用状态，普通探测故障仍保留模型缓存。API key、自定义 provider 和 profile 保持上游行为。临时补丁固定审阅版本 `0.23.2`，升级或源码失配时阻止构建 |
 | `paperclip` | Codex、Claude、OpenCode、Copilot 等原生 Provider 改为按需下载到持久缓存；HTTP 内网访问时补齐浏览器 `crypto.randomUUID` / `subtle.digest` |
 | `aionui` | 托管 Node 运行时软链接到镜像内置 Node，不重复下载 |
 | `deepseek-harness` | `DSH_TOKEN` 固定 Web 登录令牌；支持 `DSH_PUBLIC_URL`、`DSH_TRUSTED_HOSTS` 和插件路由回环，适配反向代理；目录选择器起点为 `/workspace` |

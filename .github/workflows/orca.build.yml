@@ -4,6 +4,7 @@ on:
   workflow_dispatch:
   pull_request:
     paths:
+      - ".github/scripts/test-shared-tools.sh"
       - "orca/**"
       - "!orca/compose*.yml"
       - "!orca/.env.example"
@@ -15,6 +16,7 @@ on:
   push:
     branches: [main]
     paths:
+      - ".github/scripts/test-shared-tools.sh"
       - "orca/**"
       - "!orca/compose*.yml"
       - "!orca/.env.example"
@@ -102,6 +104,7 @@ jobs:
         bash -n /usr/local/lib/orca/entrypoint.sh
         AGENT_CLIS=none CLI_UPDATE_INTERVAL=0 /usr/local/lib/orca/entrypoint.sh orca-ide --version
       context: .
+      smoke-command: bash .github/scripts/test-shared-tools.sh agent-cli-path
       upstream-revision: ${{ needs.resolve.outputs.upstream_commit }}
       upstream-repository: stablyai/orca
       upstream-version-prefix: orca-

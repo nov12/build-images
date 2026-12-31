@@ -31,6 +31,11 @@ agent_cli_root() {
   realpath -m -- "${AGENT_CLI_ROOT:-$HOME/agent-cli}"
 }
 
+# 固定入口供 docker exec 使用；实际安装根目录仍由当前容器配置决定。
+agent_cli_profile_directory() {
+  printf '%s\n' /tmp/agent-cli
+}
+
 python_packages_root() {
   realpath -m -- "${PYTHON_PACKAGES_ROOT:-$HOME/pythonlib}"
 }

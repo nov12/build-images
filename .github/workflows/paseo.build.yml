@@ -4,6 +4,7 @@ on:
   workflow_dispatch:
   pull_request:
     paths:
+      - ".github/scripts/test-shared-tools.sh"
       - "paseo/**"
       - "!paseo/compose*.yml"
       - "!paseo/.env.example"
@@ -16,6 +17,7 @@ on:
   push:
     branches: [main]
     paths:
+      - ".github/scripts/test-shared-tools.sh"
       - "paseo/**"
       - "!paseo/compose*.yml"
       - "!paseo/.env.example"
@@ -123,6 +125,7 @@ jobs:
         bash -n /usr/local/lib/paseo/entrypoint.sh
         AGENT_CLIS=none PASEO_PLUGINS=none CLI_UPDATE_INTERVAL=0 /usr/local/lib/paseo/entrypoint.sh paseo --version
       context: .
+      smoke-command: bash .github/scripts/test-shared-tools.sh agent-cli-path
       upstream-revision: ${{ needs.resolve.outputs.upstream_commit }}
       upstream-repository: getpaseo/paseo
       upstream-version-prefix: paseo-
