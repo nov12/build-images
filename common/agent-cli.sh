@@ -10,10 +10,11 @@ agent_cli_log() {
 
 # 判断由本脚本管理的 Agent CLI 是否正在运行
 agent_cli_is_running() {
-  local name="$1" proc cmd exe
+  local name="$1" proc cmd exe profile_bin
 
   # 管理端看不到消费容器的进程；入口原子切换，旧版本由 prune 按保留数量清理。
   [[ "${TOOLS_ROLE:-local}" != manage ]] || return 1
+  profile_bin="$(agent_cli_profile_directory)/bin" || return
 
   for proc in /proc/[0-9]*; do
     [[ -r "$proc/cmdline" ]] || continue
@@ -25,6 +26,7 @@ agent_cli_is_running() {
     if [[ "$cmd" == *"$AGENT_CLI_MANAGER_ROOT/releases/$name/"* ||
       "$cmd" == *"$AGENT_CLI_MANAGER_ROOT/releases/$name-"* ||
       "$cmd" == *"$AGENT_CLI_MANAGER_ROOT/bin/$name "* ||
+      "$cmd" == *"$profile_bin/$name "* ||
       "$cmd" == "$name "* ||
       "$exe" == "$AGENT_CLI_MANAGER_ROOT/releases/$name-"* ||
       "$exe" == "$AGENT_CLI_MANAGER_ROOT/releases/$name/"* ]]; then
@@ -556,8 +558,30 @@ agent_cli_update_all() {
   exec {fd}>&-
 }
 
+# 发布到本容器可写的 /tmp，不修改只读共享卷，也不枚举 CLI 名称。
+agent_cli_publish_path() {
+  local profile temporary
+  profile="$(agent_cli_profile_directory)" || return
+  if common_path_within "$AGENT_CLI_MANAGER_ROOT" "$profile"; then
+    agent_cli_log "ERROR: AGENT_CLI_ROOT must not use the internal CLI entry directory: $profile" >&2
+    return 1
+  fi
+  if [[ -L "$profile" ]] || ! (umask 077; mkdir -p -- "$profile") ||
+    [[ ! -O "$profile" ]] || ! chmod 700 -- "$profile"; then
+    agent_cli_log "ERROR: cannot prepare private CLI entry directory: $profile" >&2
+    return 1
+  fi
+  temporary="$(mktemp -d "$profile/.path.XXXXXXXX")" || return
+  if ! ln -s -- "$AGENT_CLI_MANAGER_ROOT/bin" "$temporary/bin" ||
+    ! mv -Tf -- "$temporary/bin" "$profile/bin"; then
+    rm -rf -- "$temporary"
+    return 1
+  fi
+  rmdir -- "$temporary"
+}
+
 agent_cli_initialize() {
-  local tools_root tools_bin profile_bin packages_bin path_entry
+  local tools_root tools_bin profile_bin cli_profile packages_bin path_entry
   local -a path_entries=()
   tools_role >/dev/null || return
   tools_root="$(extra_tools_root)" || return
@@ -565,10 +589,11 @@ agent_cli_initialize() {
   profile_bin="$(extra_tools_profile_directory)" || return
   profile_bin="$(realpath -m -- "$profile_bin/bin")" || return
   packages_bin="$(python_packages_root)/bin" || return
+  cli_profile="$(agent_cli_profile_directory)" || return
   IFS=: read -r -a path_entries <<<"$PATH"
   AGENT_CLI_MANAGER_PATH=''
   for path_entry in "${path_entries[@]}"; do
-    case "${path_entry%/}" in "$tools_bin" | "$profile_bin" | "$packages_bin") continue ;; esac
+    case "${path_entry%/}" in "$tools_bin" | "$profile_bin" | "$packages_bin" | "$cli_profile/bin") continue ;; esac
     AGENT_CLI_MANAGER_PATH+="${AGENT_CLI_MANAGER_PATH:+:}${path_entry:-.}"
   done
   AGENT_CLI_MANAGER_NODE="$(PATH="$AGENT_CLI_MANAGER_PATH" type -P node || true)"
@@ -578,6 +603,10 @@ agent_cli_initialize() {
   export AGENT_CLI_ROOT="$AGENT_CLI_MANAGER_ROOT"
   AGENT_CLI_MANAGER_SELECTED="${AGENT_CLIS-codex,claude,opencode}"
   AGENT_CLI_MANAGER_SELECTED="${AGENT_CLI_MANAGER_SELECTED//[[:space:]]/}"
+  # 只为静态 PATH 已接入固定入口的镜像发布，其他 common 消费者保持原行为。
+  if [[ ":$PATH:" == *":$cli_profile/bin:"* ]]; then
+    agent_cli_publish_path || return
+  fi
   export PATH="$AGENT_CLI_MANAGER_ROOT/bin:$PATH"
 
   if [[ "${TOOLS_ROLE:-local}" == readonly ]]; then

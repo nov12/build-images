@@ -1,14 +1,15 @@
 #!/usr/bin/env bash
 # 共享工具冒烟测试：管理端安装到临时共享目录，只读消费者以其他 UID 使用，且不写入共享目录。
-# 用法：CHECK_IMAGE=<本地镜像> test-shared-tools.sh tool-manager | dev-ssh | system-tools
+# 用法：CHECK_IMAGE=<本地镜像> test-shared-tools.sh tool-manager | dev-ssh | system-tools | agent-cli-path
 #   tool-manager  镜像为 tool-manager：install / verify / list / prune / daemon，并以只读角色消费；
 #                 运行中的只读容器通过轨道不重启即用上新版本
 #   dev-ssh       镜像为 dev-ssh：以 manage 角色准备共享目录，再以只读角色 SSH 登录检查
 #   system-tools  镜像自带 Go/Python（dev-go）：local 角色会链接镜像内工具，manage 角色不会
+#   agent-cli-path 离线检查本地、只读共享、自定义根目录的 docker exec PATH 和更新跟随
 set -euo pipefail
 
 image="${CHECK_IMAGE:?CHECK_IMAGE is required}"
-mode="${1:?Usage: test-shared-tools.sh tool-manager|dev-ssh|system-tools}"
+mode="${1:?Usage: test-shared-tools.sh tool-manager|dev-ssh|system-tools|agent-cli-path}"
 work="$(mktemp -d "${RUNNER_TEMP:-/tmp}/shared-tools.XXXXXXXX")"
 uid="$(id -u)" gid="$(id -g)"
 container=''
@@ -73,6 +74,63 @@ consumer_check='
 mkdir -p "$work/shared/agent-cli" "$work/shared/extra-tools"
 
 case "$mode" in
+  agent-cli-path)
+    for selection in local shared custom; do
+      log "direct docker exec CLI lookup: $selection"
+      root=/home/node/agent-cli
+      expected=local-cli
+      options=()
+      if [[ "$selection" != local ]]; then
+        root=/opt/shared/agent-cli
+        if [[ "$selection" == custom ]]; then root=/custom/agent-cli; fi
+        options=(-e TOOLS_ROLE=readonly -e "AGENT_CLI_ROOT=$root" -v "$work/shared/agent-cli:$root:ro")
+        mkdir -p "$work/shared/agent-cli/bin" "$work/shared/agent-cli/releases/path/v1" "$work/shared/agent-cli/releases/path/v2"
+        for version in v1 v2; do
+          printf '#!/bin/sh\necho shared-%s\n' "$version" >"$work/shared/agent-cli/releases/path/$version/codex"
+          chmod 755 "$work/shared/agent-cli/releases/path/$version/codex"
+        done
+        ln -sfn ../releases/path/v1/codex "$work/shared/agent-cli/bin/codex"
+        expected=shared-v1
+      fi
+      before="$(snapshot)"
+      container="$(docker run -d --network none --read-only --user 12345:23456 \
+        --tmpfs /tmp:uid=12345,gid=23456,mode=700 \
+        --tmpfs /home/node:exec,uid=12345,gid=23456,mode=700 \
+        -e AGENT_CLIS=none -e EXTRA_TOOLS=none -e PYTHON_PACKAGES=none -e CLI_UPDATE_INTERVAL=0 \
+        "${options[@]}" --entrypoint /usr/bin/env "$image" \
+        -u LD_PRELOAD /usr/local/lib/container-common/entrypoint.sh sleep infinity)"
+      # 等待初始化；下面执行 CLI 时不用 shell 重算 PATH，也不继承入口进程的导出。
+      # shellcheck disable=SC2016
+      timeout 30s docker exec "$container" /usr/bin/env -u LD_PRELOAD sh -ec '
+        until test -L /tmp/agent-cli/bin; do sleep 0.1; done
+      '
+      test "$(docker exec "$container" readlink /tmp/agent-cli/bin)" = "$root/bin"
+      # 共享模式也留下旧本地 CLI，防止静态 PATH 优先级错误或缺失时意外回退。
+      # shellcheck disable=SC2016
+      docker exec "$container" sh -ec '
+        mkdir -p "$HOME/agent-cli/bin"
+        printf "#!/bin/sh\necho local-cli\n" >"$HOME/agent-cli/bin/codex"
+        chmod 755 "$HOME/agent-cli/bin/codex"
+      '
+      test "$(docker exec "$container" codex --version)" = "$expected"
+      test "$(snapshot)" = "$before"
+      if [[ "$selection" != local ]]; then
+        ln -s ../releases/path/v2/codex "$work/shared/agent-cli/bin/.codex-next"
+        mv -Tf "$work/shared/agent-cli/bin/.codex-next" "$work/shared/agent-cli/bin/codex"
+        test "$(docker exec "$container" codex --version)" = shared-v2
+        printf '#!/bin/sh\necho late-cli\n' >"$work/shared/agent-cli/bin/cli-path-late"
+        chmod 755 "$work/shared/agent-cli/bin/cli-path-late"
+        test "$(docker exec "$container" cli-path-late)" = late-cli
+        rm "$work/shared/agent-cli/bin/codex"
+        if docker exec "$container" codex --version >/dev/null 2>&1; then
+          echo 'Missing shared CLI fell back to another installation' >&2
+          exit 1
+        fi
+      fi
+      docker rm -f "$container" >/dev/null
+      container=''
+    done
+    ;;
   tool-manager)
     mapfile -t mounts < <(shared_mounts)
     manager=(docker run --rm --user "$uid:$gid" "${mounts[@]}" -e AGENT_CLIS=pi -e "EXTRA_TOOLS=uv,go,python" "$image")

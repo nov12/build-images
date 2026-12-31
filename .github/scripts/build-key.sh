@@ -14,4 +14,8 @@ shift
     ! -name 'compose*.yml' ! -name '.env.example' ! -name '*.md' -print0 | LC_ALL=C sort -z | xargs -0 sha256sum
   sha256sum .github/scripts/build-key.sh .github/scripts/resolve-toolchains.sh .github/scripts/resolve-release.py \
     ".github/workflows/$project.build.yml" .github/workflows/docker-release.yml
+  # 冒烟脚本变更也必须重新验证，不能命中旧摘要后跳过整个镜像任务。
+  if grep -qF '.github/scripts/test-shared-tools.sh' ".github/workflows/$project.build.yml"; then
+    sha256sum .github/scripts/test-shared-tools.sh
+  fi
 } | sha256sum | cut -d ' ' -f1
